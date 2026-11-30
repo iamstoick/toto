@@ -84,6 +84,7 @@ mod inner {
         // -- Digests --
         fn EVP_sha256() -> *const EvpMd;
         fn EVP_sha512() -> *const EvpMd;
+        fn EVP_sha1() -> *const EvpMd;
         fn EVP_MD_CTX_new() -> *mut EvpMdCtx;
         fn EVP_MD_CTX_free(ctx: *mut EvpMdCtx);
         fn EVP_DigestInit_ex(ctx: *mut EvpMdCtx, md: *const EvpMd, impl_: *const c_void) -> c_int;
@@ -161,6 +162,30 @@ mod inner {
 
     pub fn sha256(data: &[u8]) -> Result<Vec<u8>, String> {
         unsafe { digest(EVP_sha256(), data, "sha256") }
+    }
+
+    /// SHA-1, one-shot (Wave 10: the WebSocket handshake hash,
+    /// RFC 6455 section 1.3 — the only SHA-1 use in the tree).
+    pub fn sha1(data: &[u8]) -> Result<Vec<u8>, String> {
+        unsafe { digest(EVP_sha1(), data, "sha1") }
+    }
+
+    /// Run OpenSSL's one-time library init on the calling thread
+    /// (Wave 10 fix): `OPENSSL_init_crypto` self-discovers via
+    /// `dlopen`, which needs real stack. The runtime executor
+    /// calls this on its dedicated large-stack thread at
+    /// scheduler creation, so first use on a 64 KiB coroutine
+    /// stack never initializes — macOS turns that dyld stack
+    /// growth into a SIGBUS guard fault (Linux merely gets
+    /// lucky). Both digests are touched so any per-algorithm
+    /// lazy fetch also happens here. Best-effort: real
+    /// failures still surface per-call through the usual
+    /// error slots.
+    pub fn ensure_init() {
+        unsafe {
+            let _ = digest(EVP_sha256(), &[], "init");
+            let _ = digest(EVP_sha1(), &[], "init");
+        }
     }
 
     pub fn sha512(data: &[u8]) -> Result<Vec<u8>, String> {

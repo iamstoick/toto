@@ -1,0 +1,157 @@
+// Wave 10 WebSocket loopback (toto client <-> toto server
+// through the real `gzv.std/ws` wrappers): text + binary
+// echo, ping/pong (auto-ponged by the client), and the close
+// handshake in both directions, plus a misbehaving peer that
+// sends a MASKED server frame (the strict client must refuse
+// loudly). Every step is ordered by a blocking send/recv
+// pair, so the transcript is deterministic under the
+// single-worker schedule. Reference interop against an
+// independent implementation lives in the Rust integration
+// tests (`crates/toto-cli/tests/ws.rs`); this project proves
+// the wrapper surface end to end with exact goldens.
+
+import "gzv.std/ws.gzv";
+import "gzv.std/net.gzv";
+import "gzv.std/http.gzv";
+
+fn ws_echo_client(port: int, out: chan<Result<string, string>>) -> int {
+    out <- ws_echo_client_inner(port);
+    return 0;
+}
+
+fn ws_echo_client_inner(port: int) -> Result<string, string> {
+    let sock = ws_connect("127.0.0.1", port, "/chat")?;
+    ws_send_text(sock, "hello")?;
+    let echo = ws_recv(sock)?;
+    if echo.kind != "text" || echo.text != "hello" {
+        return Err("bad text echo");
+    }
+    ws_send_bytes(sock, [1, 2, 3])?;
+    let echo2 = ws_recv(sock)?;
+    if echo2.kind != "binary" {
+        return Err("bad binary echo");
+    }
+    let closing = ws_recv(sock)?;
+    if closing.kind != "close" {
+        return Err("no close frame");
+    }
+    ws_close(sock)?;
+    return Ok("WS-CLIENT-OK");
+}
+
+fn ws_echo_server(listener: int, out: chan<Result<string, string>>) -> int {
+    out <- ws_echo_server_inner(listener);
+    return 0;
+}
+
+fn ws_echo_server_inner(listener: int) -> Result<string, string> {
+    let conn = ws_accept(listener)?;
+    let msg = ws_server_recv(conn)?;
+    if msg.kind != "text" || msg.text != "hello" {
+        return Err("bad server text");
+    }
+    ws_send_raw(conn, 1, http_text_to_bytes(msg.text)?)?;
+    let bin = ws_server_recv(conn)?;
+    if bin.kind != "binary" {
+        return Err("bad server binary");
+    }
+    ws_send_raw(conn, 2, bin.data)?;
+    ws_send_raw(conn, 9, http_text_to_bytes("pp")?)?;
+    // Ping: the client auto-pongs inside its next read, so the
+    // reply never surfaces as a message — assert it on the
+    // wire instead (masked pong, opcode 10, payload "pp").
+    let raw = ws_read_exact(conn, 2)?;
+    if raw != [138, 130] {
+        return Err("no pong header");
+    }
+    let rest = ws_read_exact(conn, 6)?;
+    let key = [rest[0], rest[1], rest[2], rest[3]];
+    let body = ws_mask([rest[4], rest[5]], key)?;
+    if body != http_text_to_bytes("pp")? {
+        return Err("bad pong payload");
+    }
+    ws_send_raw(conn, 8, [])?;
+    let bye = ws_server_recv(conn)?;
+    if bye.kind != "close" {
+        return Err("no close echo");
+    }
+    net_close(conn)?;
+    net_close(listener)?;
+    return Ok("WS-SERVER-OK");
+}
+
+fn run_echo() -> Result<string, string> {
+    let done = chan<Result<string, string>>(1);
+    let listener = net_tcp_listen(48621)?;
+    go {
+        ws_echo_server(listener, done);
+    }
+    let cr = ws_echo_client_inner(48621)?;
+    let sr = <-done;
+    if cr != "WS-CLIENT-OK" {
+        return Err("client mismatch");
+    }
+    let want_server: Result<string, string> = Ok("WS-SERVER-OK");
+    if sr != want_server {
+        return Err("server mismatch");
+    }
+    return Ok(cr);
+}
+
+// A peer that completes the handshake and then breaks the
+// masking rule: the strict client must fail loudly, never
+// silently accept the frame.
+fn ws_masked_server(listener: int, out: chan<Result<string, string>>) -> int {
+    out <- ws_masked_server_inner(listener);
+    return 0;
+}
+
+fn ws_masked_server_inner(listener: int) -> Result<string, string> {
+    let conn = net_accept(listener)?;
+    let head = ws_read_headers(conn)?;
+    let key = ws_header_value(head, "sec-websocket-key");
+    let accept = ws_expected_accept(key)?;
+    let resp = "HTTP/1.1 101 Switching Protocols\r\n"
+        + "Upgrade: websocket\r\n"
+        + "Connection: Upgrade\r\n"
+        + "Sec-WebSocket-Accept: " + accept + "\r\n"
+        + "\r\n";
+    net_send_all(conn, http_text_to_bytes(resp)?)?;
+    // Masked server frame (protocol violation): text "Hi"
+    // masked with key [1,2,3,4] ("Hi" ^ key = [73, 107]).
+    net_send_all(conn, [129, 130, 1, 2, 3, 4, 73, 107])?;
+    net_close(conn)?;
+    net_close(listener)?;
+    return Ok("WS-MASKED-SERVED");
+}
+
+fn run_masked_rejected() -> Result<string, string> {
+    let done = chan<Result<string, string>>(1);
+    let listener = net_tcp_listen(48622)?;
+    go {
+        ws_masked_server(listener, done);
+    }
+    let sock = ws_connect("127.0.0.1", 48622, "/chat")?;
+    // A masked server frame must fail loudly here (the `?`
+    // propagates the strict-client error); survival past this
+    // line means the frame was wrongly accepted.
+    ws_recv(sock)?;
+    net_close(sock)?;
+    let sr = <-done;
+    let want_served: Result<string, string> = Ok("WS-MASKED-SERVED");
+    if sr != want_served {
+        return Err("server mismatch");
+    }
+    return Err("masked server frame accepted");
+}
+
+fn main() -> int {
+    println(run_echo());
+    let want: Result<string, string> = Err("ws: server sent masked frame");
+    if run_masked_rejected() == want {
+        println("Ok(WS-MASKED-REJECTED)");
+    } else {
+        println("FAIL masked-server accepted");
+    }
+    return 0;
+}

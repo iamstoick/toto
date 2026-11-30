@@ -1296,6 +1296,16 @@ impl Scheduler {
         config: &RuntimeConfig,
     ) -> Self {
         assert!(config.workers >= 1, "at least one worker");
+        // OpenSSL one-time init belongs here, on this thread
+        // (Wave 10 fix): the scheduler is always created on a
+        // large-stack thread (run_checked's dedicated thread,
+        // the dev driver's thread), never on a 64 KiB task
+        // coroutine. First EVP use on a coroutine stack runs
+        // `OPENSSL_init_crypto`'s self-discovery `dlopen`
+        // there, and macOS turns that dyld stack growth into
+        // a SIGBUS guard fault. Best-effort: real failures
+        // still surface per-call through the crypto slot.
+        toto_compiler::cryptolib::ensure_init();
         let threshold = config.gc_threshold_bytes;
         let seed = config.rng_seed;
         let stack_bytes = config.stack_bytes;

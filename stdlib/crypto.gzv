@@ -30,6 +30,7 @@ pub struct SignKeyPair {
 unsafe extern "C" {
     fn toto_rt_crypto_sha256(data: Array<int>) -> Array<int>;
     fn toto_rt_crypto_sha512(data: Array<int>) -> Array<int>;
+    fn toto_rt_crypto_sha1(data: Array<int>) -> Array<int>;
     fn toto_rt_crypto_hmac256(key: Array<int>, data: Array<int>) -> Array<int>;
     fn toto_rt_crypto_hmac512(key: Array<int>, data: Array<int>) -> Array<int>;
     fn toto_rt_crypto_aead_encrypt(key: Array<int>, nonce: Array<int>, pt: Array<int>, aad: Array<int>) -> Array<int>;
@@ -46,7 +47,7 @@ unsafe extern "C" {
     fn toto_rt_crypto_version() -> string;
 }
 
-fn crypto_last_error() -> string {
+pub fn crypto_last_error() -> string {
     return toto_rt_crypto_last_error();
 }
 
@@ -71,6 +72,12 @@ pub fn crypto_sha256(data: Array<int>) -> Result<Array<int>, string> {
 
 pub fn crypto_sha512(data: Array<int>) -> Result<Array<int>, string> {
     return ok_or_empty(toto_rt_crypto_sha512(data));
+}
+
+/// SHA-1, one-shot (Wave 10: the WebSocket handshake hash —
+/// the only SHA-1 use in the tree; see `gzv.std/ws`).
+pub fn crypto_sha1(data: Array<int>) -> Result<Array<int>, string> {
+    return ok_or_empty(toto_rt_crypto_sha1(data));
 }
 
 pub fn crypto_hmac_sha256(key: Array<int>, data: Array<int>) -> Result<Array<int>, string> {

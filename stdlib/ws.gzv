@@ -1,0 +1,480 @@
+//! `gzv.std/ws` — WebSocket client (Wave 10, RFC 6455, `ws://` only).
+//!
+//! Framing over `gzv.std/net` TCP handles (the M:N poller parks
+//! waits; nothing here ever blocks a worker). The two operations
+//! toto cannot express itself live behind tiny runtime helpers:
+//! SHA-1 (the handshake hash, `crypto_sha1`) and payload masking
+//! (`toto_rt_ws_mask` — the language has no bitwise XOR).
+//!
+//! Strict client: server frames MUST be unmasked (a masked one
+//! is a loud error, never silently accepted); control frames are
+//! honored (ping → auto-pong, close → message). Limits, all
+//! loud: no fragmentation (opcode 0 refused), no `wss://`,
+//! no compression, no subprotocols, text frames are NOT
+//! UTF-8-validated (decoded like the `http` text helpers).
+//! `ws_accept` is the server peer for tests and local tooling,
+//! not a framework (no routing, no broadcast).
+//!
+//! Blocking semantics: connect/read/write park on the poller
+//! like every other net op; there are no timeouts (same as
+//! `gzv.std/net`).
+
+import "gzv.std/net.gzv";
+import "gzv.std/bytes.gzv";
+import "gzv.std/crypto.gzv";
+import "gzv.std/http.gzv";
+import "gzv.std/strings.gzv";
+
+unsafe extern "C" {
+    fn toto_rt_ws_mask(data: Array<int>, key: Array<int>) -> Array<int>;
+}
+
+/// Best-effort close: handshake/frame failures already have
+/// an error to report; a close failure must not mask it.
+/// The comparison consumes the result (a bare call is an
+/// unused-`Result` error, an unused binding a warning).
+fn ws_shut(sock: int) -> unit {
+    let cr = net_close(sock);
+    let ok: Result<int, string> = Ok(0);
+    if cr == ok {
+        return ();
+    }
+    return ();
+}
+
+/// Mask (or unmask — XOR is symmetric) one frame payload with a
+/// 4-byte key, RFC 6455 section 5.3. The stdlib validates the
+/// key up front with a precise message; the runtime backstop
+/// stays for direct (hand-written-extern) callers.
+pub fn ws_mask(data: Array<int>, key: Array<int>) -> Result<Array<int>, string> {
+    if len(key) != 4 {
+        return Err("ws: mask key must be 4 bytes, got " + to_string(len(key)));
+    }
+    let out = toto_rt_ws_mask(data, key);
+    if len(out) != 0 || len(data) == 0 {
+        return Ok(out);
+    }
+    let e = toto_rt_crypto_last_error();
+    if e == "" {
+        return Ok(out);
+    }
+    return Err(e);
+}
+
+/// One received message. `kind` is "text", "binary", or
+/// "close" (`text` set only for text, `data` for binary;
+/// close carries no payload in v1).
+pub struct WsMsg {
+    kind: string,
+    text: string,
+    data: Array<int>,
+}
+
+/// Read exactly `n` bytes (short TCP reads are normal).
+/// Orderly shutdown mid-frame is an error, never a partial.
+/// Read exactly `n` bytes (short TCP reads are normal).
+/// Public framing primitive alongside `ws_read_headers` (used
+/// here by `ws_next_frame`; tests use it to assert raw wire
+/// bytes, e.g. an auto-pong no API surfaces).
+pub fn ws_read_exact(sock: int, n: int) -> Result<Array<int>, string> {
+    let mut out: Array<int> = [];
+    let mut got = 0;
+    while got < n {
+        let want = n - got;
+        let max = if want < 4096 { want } else { 4096 };
+        let chunk = net_recv(sock, max)?;
+        if len(chunk) == 0 {
+            return Err("ws: connection closed mid-frame");
+        }
+        out = bytes_concat(out, chunk);
+        got = got + len(chunk);
+    }
+    return Ok(out);
+}
+
+/// Read until the header terminator, cap 8 KiB (loud past it).
+/// Public for hand-rolled servers and tests; `ws_accept`
+/// uses it internally. Reads ONE BYTE at a time on purpose:
+/// a chunked read would swallow pipelined bytes past the
+/// terminator (a server that sends 101+first-frame together),
+/// and there is no pushback. Handshakes are once per
+/// connection, so the syscall count does not matter; frame
+/// reads stay chunked because their length is known exactly.
+pub fn ws_read_headers(sock: int) -> Result<string, string> {
+    let mut text = "";
+    while !contains(text, "\r\n\r\n") {
+        if len(text) > 8192 {
+            return Err("ws: headers too large");
+        }
+        let chunk = net_recv(sock, 1)?;
+        if len(chunk) == 0 {
+            return Err("ws: connection closed during handshake");
+        }
+        text = text + http_bytes_to_text(chunk)?;
+    }
+    return Ok(text);
+}
+
+/// Header value by case-insensitive name (`""` when absent).
+/// Public for hand-rolled servers and tests.
+pub fn ws_header_value(head: string, name: string) -> string {
+    let want = lower(name);
+    let lines = split(head, "\r\n");
+    for i in 0..len(lines) {
+        let at = index_of(lines[i], ":");
+        if at > 0 {
+            let hname = lower(trim(substring(lines[i], 0, at)));
+            if hname == want {
+                return trim(substring(lines[i], at + 1, len(lines[i])));
+            } else {
+            }
+        } else {
+        }
+    }
+    return "";
+}
+
+/// Expected `Sec-WebSocket-Accept` for a client key (RFC 6455
+/// section 1.3): base64(SHA-1(key + GUID)).
+pub fn ws_expected_accept(key: string) -> Result<string, string> {
+    let key_bytes = http_text_to_bytes(key)?;
+    let guid_bytes = http_text_to_bytes("258EAFA5-E914-47DA-95CA-C5AB0DC85B11")?;
+    let digest = crypto_sha1(bytes_concat(key_bytes, guid_bytes))?;
+    return Ok(bytes_b64_encode(digest));
+}
+
+/// Open a WebSocket: TCP connect, HTTP Upgrade handshake,
+/// strict validation (101 + matching accept + websocket
+/// upgrade echoed). Returns the socket for `ws_send_*` /
+/// `ws_recv` / `ws_close`.
+pub fn ws_connect(host: string, port: int, path: string) -> Result<int, string> {
+    let key_bytes = crypto_random(16)?;
+    let key = bytes_b64_encode(key_bytes);
+    let req = "GET " + path + " HTTP/1.1\r\n"
+        + "Host: " + host + ":" + to_string(port) + "\r\n"
+        + "Upgrade: websocket\r\n"
+        + "Connection: Upgrade\r\n"
+        + "Sec-WebSocket-Key: " + key + "\r\n"
+        + "Sec-WebSocket-Version: 13\r\n"
+        + "\r\n";
+    let sock = net_tcp_connect(host, port)?;
+    // `net_send_all` either writes everything or fails loudly —
+    // there is no short-write case to handle.
+    net_send_all(sock, http_text_to_bytes(req)?)?;
+    let head = ws_read_headers(sock)?;
+    let status = substring(head, 0, index_of(head, "\r\n"));
+    if !starts_with(status, "HTTP/1.1 101") && !starts_with(status, "HTTP/1.0 101") {
+        ws_shut(sock);
+        return Err("ws: handshake refused: " + status);
+    }
+    let upgrade = lower(ws_header_value(head, "upgrade"));
+    if upgrade != "websocket" {
+        ws_shut(sock);
+        return Err("ws: handshake missing Upgrade: websocket");
+    }
+    let accept = ws_header_value(head, "sec-websocket-accept");
+    let want = ws_expected_accept(key)?;
+    if accept != want {
+        ws_shut(sock);
+        return Err("ws: handshake accept mismatch");
+    }
+    return Ok(sock);
+}
+
+/// Accept one server-side connection (listener from
+/// `net_tcp_listen`): validate the Upgrade request and send
+/// 101. Returns the socket; use `ws_server_recv` to read
+/// (it requires masking) and `ws_send_raw` to write
+/// (servers must not mask).
+pub fn ws_accept(listener: int) -> Result<int, string> {
+    let sock = net_accept(listener)?;
+    let head = ws_read_headers(sock)?;
+    let request = substring(head, 0, index_of(head, "\r\n"));
+    if !starts_with(request, "GET ") {
+        ws_shut(sock);
+        return Err("ws: not a websocket handshake: " + request);
+    }
+    let upgrade = lower(ws_header_value(head, "upgrade"));
+    if upgrade != "websocket" {
+        ws_shut(sock);
+        return Err("ws: client did not request upgrade");
+    }
+    let connection = lower(ws_header_value(head, "connection"));
+    if !contains(connection, "upgrade") {
+        ws_shut(sock);
+        return Err("ws: client connection header missing Upgrade");
+    }
+    let key = ws_header_value(head, "sec-websocket-key");
+    if key == "" {
+        ws_shut(sock);
+        return Err("ws: client handshake missing Sec-WebSocket-Key");
+    }
+    let version = ws_header_value(head, "sec-websocket-version");
+    if version != "13" {
+        ws_shut(sock);
+        return Err("ws: unsupported version: " + version);
+    }
+    let accept = ws_expected_accept(key)?;
+    let resp = "HTTP/1.1 101 Switching Protocols\r\n"
+        + "Upgrade: websocket\r\n"
+        + "Connection: Upgrade\r\n"
+        + "Sec-WebSocket-Accept: " + accept + "\r\n"
+        + "\r\n";
+    net_send_all(sock, http_text_to_bytes(resp)?)?;
+    return Ok(sock);
+}
+
+/// Opcodes (RFC 6455 section 5.2): text = 1, binary = 2,
+/// close = 8, ping = 9, pong = 10. No fragmentation in v1
+/// (continuation 0 is a loud error, never silently
+/// reassembled).
+fn ws_opcode_name(op: int) -> string {
+    if op == 1 {
+        return "text";
+    }
+    if op == 2 {
+        return "binary";
+    }
+    if op == 8 {
+        return "close";
+    }
+    if op == 9 {
+        return "ping";
+    }
+    if op == 10 {
+        return "pong";
+    }
+    return "";
+}
+
+/// Encode one frame. FIN is always set (no fragmentation);
+/// an empty key means unmasked (server side), a 4-byte key
+/// means masked (client side — every client frame MUST be
+/// masked, RFC 6455 section 5.3). Payloads up to 2^32-1
+/// bytes (larger is a loud error, not a silent truncation).
+pub fn ws_encode_frame(opcode: int, payload: Array<int>, key: Array<int>) -> Result<Array<int>, string> {
+    if ws_opcode_name(opcode) == "" {
+        return Err("ws: unknown opcode");
+    }
+    let masked = len(key) != 0;
+    if masked && len(key) != 4 {
+        return Err("ws: mask key must be 4 bytes");
+    }
+    let n = len(payload);
+    let mut out: Array<int> = [128 + opcode];
+    if n < 126 {
+        let mark = if masked { 128 } else { 0 };
+        push(out, mark + n);
+    } else if n < 65536 {
+        let mark = if masked { 128 } else { 0 };
+        push(out, mark + 126);
+        out = bytes_concat(out, bytes_u16be_bytes(n)?);
+    } else if n < 4294967296 {
+        let mark = if masked { 128 } else { 0 };
+        push(out, mark + 127);
+        out = bytes_concat(out, [0, 0, 0, 0]);
+        out = bytes_concat(out, bytes_u32be_bytes(n)?);
+    } else {
+        return Err("ws: frame too large");
+    }
+    if masked {
+        out = bytes_concat(out, key);
+        out = bytes_concat(out, ws_mask(payload, key)?);
+    } else {
+        out = bytes_concat(out, payload);
+    }
+    return Ok(out);
+}
+
+/// Decode exactly one complete frame (no trailing bytes, no
+/// truncation — both loud). Masked frames are UNMASKED here
+/// (server-side input); whether a masked frame should have
+/// arrived at all is the caller's policy, not the codec's.
+pub fn ws_decode_frame(data: Array<int>) -> Result<WsMsg, string> {
+    if len(data) < 2 {
+        return Err("ws: truncated frame header");
+    }
+    let b0 = data[0];
+    let b1 = data[1];
+    let fin = b0 >= 128;
+    let opcode = if fin { b0 - 128 } else { b0 };
+    if !fin {
+        return Err("ws: fragmented frames not supported");
+    }
+    let kind = ws_opcode_name(opcode);
+    if kind == "" {
+        return Err("ws: unknown opcode");
+    }
+    let masked = b1 >= 128;
+    let len0 = if masked { b1 - 128 } else { b1 };
+    let mut at = 2;
+    let mut n = 0;
+    if len0 < 126 {
+        n = len0;
+    } else if len0 == 126 {
+        if len(data) < 4 {
+            return Err("ws: truncated extended length");
+        }
+        n = bytes_u16be(data, 2);
+        at = 4;
+    } else {
+        if len(data) < 10 {
+            return Err("ws: truncated extended length");
+        }
+        let hi = bytes_u32be(data, 2);
+        let lo = bytes_u32be(data, 6);
+        if hi != 0 {
+            return Err("ws: frame too large");
+        }
+        n = lo;
+        at = 10;
+    }
+    let mut key: Array<int> = [];
+    if masked {
+        if len(data) < at + 4 {
+            return Err("ws: truncated mask key");
+        }
+        key = [data[at], data[at + 1], data[at + 2], data[at + 3]];
+        at = at + 4;
+    }
+    if len(data) != at + n {
+        return Err("ws: frame length mismatch");
+    }
+    let mut payload: Array<int> = [];
+    for i in 0..n {
+        push(payload, data[at + i]);
+    }
+    if masked {
+        payload = ws_mask(payload, key)?;
+    }
+    if kind == "text" {
+        return Ok(WsMsg { kind: "text", text: http_bytes_to_text(payload)?, data: [] });
+    }
+    if kind == "binary" {
+        return Ok(WsMsg { kind: "binary", text: "", data: payload });
+    }
+    if kind == "close" {
+        return Ok(WsMsg { kind: "close", text: "", data: payload });
+    }
+    return Ok(WsMsg { kind: kind, text: "", data: payload });
+}
+
+/// Send one frame, always masked (client side — RFC 6455
+/// section 5.3 mandates masking; the key is fresh randomness
+/// per frame).
+fn ws_send_frame(sock: int, opcode: int, payload: Array<int>) -> Result<unit, string> {
+    let key = crypto_random(4)?;
+    let frame = ws_encode_frame(opcode, payload, key)?;
+    net_send_all(sock, frame)?;
+    return Ok(());
+}
+
+/// Send a text message (one frame).
+pub fn ws_send_text(sock: int, text: string) -> Result<unit, string> {
+    return ws_send_frame(sock, 1, http_text_to_bytes(text)?);
+}
+
+/// Send a binary message (one frame).
+pub fn ws_send_bytes(sock: int, data: Array<int>) -> Result<unit, string> {
+    return ws_send_frame(sock, 2, data);
+}
+
+/// Read one message frame, client side (`as_client`) or server
+/// side. Ping is answered (masked pong as a client, unmasked
+/// as a server) and reading continues; unsolicited pongs are
+/// skipped; close arrives as a `close` message. Masking is
+/// enforced per direction — a masked server frame and an
+/// unmasked client frame are both loud protocol errors
+/// (RFC 6455 section 5.3: the rule has no exceptions).
+fn ws_next_frame(sock: int, as_client: bool) -> Result<WsMsg, string> {
+    while true {
+        let head = ws_read_exact(sock, 2)?;
+        let b1 = head[1];
+        let masked = b1 >= 128;
+        if as_client && masked {
+            return Err("ws: server sent masked frame");
+        } else {
+        }
+        if !as_client && !masked {
+            return Err("ws: client must mask frames");
+        } else {
+        }
+        let len0 = if masked { b1 - 128 } else { b1 };
+        let mut total = 2;
+        if len0 == 126 {
+            let ext = ws_read_exact(sock, 2)?;
+            total = 4 + bytes_u16be(ext, 0);
+        } else if len0 == 127 {
+            let ext = ws_read_exact(sock, 8)?;
+            let hi = bytes_u32be(ext, 0);
+            let lo = bytes_u32be(ext, 4);
+            if hi != 0 {
+                return Err("ws: frame too large");
+            }
+            total = 10 + lo;
+        } else {
+            total = 2 + len0;
+        }
+        if masked {
+            total = total + 4;
+        }
+        let rest = ws_read_exact(sock, total - 2)?;
+        let msg = ws_decode_frame(bytes_concat(head, rest))?;
+        if msg.kind == "ping" {
+            if as_client {
+                ws_send_frame(sock, 10, msg.data)?;
+            } else {
+                ws_send_raw(sock, 10, msg.data)?;
+            }
+        } else if msg.kind == "pong" {
+            // Unsolicited pong: skip, keep reading.
+        } else {
+            return Ok(msg);
+        }
+    }
+    return Err("ws: unreachable");
+}
+
+/// Read one message frame, client side: ping is answered with
+/// a masked pong and reading continues; unsolicited pongs are
+/// skipped; close arrives as a `close` message (answer with
+/// `ws_close`). A masked server frame is a loud protocol
+/// error — servers must not mask.
+pub fn ws_recv(sock: int) -> Result<WsMsg, string> {
+    return ws_next_frame(sock, true);
+}
+
+/// Read one message frame, server side: the peer MUST mask
+/// (clients always do). Pair with `ws_accept` + `ws_send_raw`.
+pub fn ws_server_recv(sock: int) -> Result<WsMsg, string> {
+    return ws_next_frame(sock, false);
+}
+
+/// Send a close frame WITHOUT shutting the socket (half
+/// close): the peer's answering close arrives as a normal
+/// `ws_recv` message, so a clean goodbye is send-close,
+/// read-close, then `net_close`. Prefer this over `ws_close`
+/// when you need the peer's reply.
+pub fn ws_send_close(sock: int) -> Result<unit, string> {
+    ws_send_frame(sock, 8, [])?;
+    return Ok(());
+}
+
+/// Send a close frame and shut the socket. Call it after
+/// receiving a `close` message; call it to hang up. If you need
+/// the peer's answering close, `ws_send_close` + `ws_recv` +
+/// `net_close` instead.
+pub fn ws_close(sock: int) -> Result<unit, string> {
+    ws_send_close(sock)?;
+    net_close(sock)?;
+    return Ok(());
+}
+
+/// Send an unmasked frame (server side only — servers must
+/// not mask; clients use `ws_send_*`). Test and tooling
+/// helper for `ws_accept`ed sockets.
+pub fn ws_send_raw(sock: int, opcode: int, payload: Array<int>) -> Result<unit, string> {
+    let frame = ws_encode_frame(opcode, payload, [])?;
+    net_send_all(sock, frame)?;
+    return Ok(());
+}

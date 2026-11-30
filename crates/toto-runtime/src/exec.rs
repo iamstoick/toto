@@ -2518,6 +2518,14 @@ impl<'a> Executor<'a> {
     const CRYPTO_FNS: &[&str] = &[
         "toto_rt_crypto_sha256",
         "toto_rt_crypto_sha512",
+        // Wave 10: the handshake hash (RFC 6455 section 1.3) —
+        // same one-shot discipline as the other digests.
+        "toto_rt_crypto_sha1",
+        // Wave 10 framing rides this list (inline worker, crypto
+        // error slot — documented stretch, mirroring the
+        // interpreter side): payload masking is pure bytes,
+        // never blocking, never parking.
+        "toto_rt_ws_mask",
         "toto_rt_crypto_hmac256",
         "toto_rt_crypto_hmac512",
         "toto_rt_crypto_aead_encrypt",
@@ -2721,6 +2729,7 @@ impl<'a> Executor<'a> {
         span: Span,
     ) -> Result<(), ExecErr> {
         use toto_compiler::cryptolib as cc;
+        use toto_compiler::netsys as nn;
         // Map a bridge `Result<Vec<u8>, String>` to an array assign +
         // slot update (empty array + slot on failure).
         macro_rules! array_call {
@@ -2769,6 +2778,19 @@ impl<'a> Executor<'a> {
                 self.arity(name, args.len(), 1, span)?;
                 let buf = self.net_bytes(args, 0, span)?;
                 array_call!(cc::sha512(&buf));
+                Ok(())
+            }
+            "toto_rt_crypto_sha1" => {
+                self.arity(name, args.len(), 1, span)?;
+                let buf = self.net_bytes(args, 0, span)?;
+                array_call!(cc::sha1(&buf));
+                Ok(())
+            }
+            "toto_rt_ws_mask" => {
+                self.arity(name, args.len(), 2, span)?;
+                let data = self.net_bytes(args, 0, span)?;
+                let key = self.net_bytes(args, 1, span)?;
+                array_call!(nn::ws_mask(&data, &key));
                 Ok(())
             }
             "toto_rt_crypto_hmac256" => {
