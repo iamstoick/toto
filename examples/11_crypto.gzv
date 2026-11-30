@@ -1,0 +1,23 @@
+import "gzv.std/crypto.gzv";
+
+import "gzv.std/bytes.gzv";
+
+fn run() -> Result<string, string> {
+    let digest = crypto_sha256([97, 98, 99])?;
+    let hex = bytes_hex_encode(digest);
+    println(hex);
+    if hex != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" {
+        return Err("sha256 vector mismatch");
+    }
+    return Ok("SHA256-OK");
+}
+
+fn main() -> int {
+    let r = run();
+    println(r);
+    let want: Result<string, string> = Ok("SHA256-OK");
+    if r != want {
+        return 1;
+    }
+    return 0;
+}

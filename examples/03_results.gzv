@@ -1,0 +1,27 @@
+fn parse_port(s: string) -> Result<int, string> {
+    if s == "http" {
+        return Ok(80);
+    }
+    return Err("unknown service: " + s);
+}
+
+fn port_plus_one(s: string) -> Result<int, string> {
+    let p = parse_port(s)?;
+    return Ok(p + 1);
+}
+
+fn main() -> int {
+    let a: Result<int, string> = port_plus_one("http");
+    println(a);
+    let b: Result<int, string> = port_plus_one("gopher");
+    println(b);
+    let want: Result<int, string> = Ok(81);
+    if a == want {
+        println("explicit ok-check works");
+    }
+    let m: Option<int> = Some(7);
+    println(m);
+    let n: Option<int> = None;
+    println(n);
+    return 0;
+}

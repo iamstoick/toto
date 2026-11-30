@@ -1,0 +1,24 @@
+import "gzv.std/json.gzv";
+
+fn run() -> Result<string, string> {
+    let v = json_object(["name", "port"], [json_string("toto"), json_int(80)])?;
+    let s = json_stringify(v);
+    println(s);
+    let back = json_parse(s)?;
+    let name = json_as_string(json_object_get(back, "name")?)?;
+    println(name);
+    let port = json_as_int(json_object_get(back, "port")?)?;
+    println(port);
+    println(json_kind(back));
+    return Ok("JSON-OK");
+}
+
+fn main() -> int {
+    let r = run();
+    println(r);
+    let want: Result<string, string> = Ok("JSON-OK");
+    if r != want {
+        return 1;
+    }
+    return 0;
+}

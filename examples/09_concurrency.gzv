@@ -1,0 +1,37 @@
+fn worker(id: int, out: chan<string>) -> int {
+    out <- "job done";
+    return id;
+}
+
+fn main() -> int {
+    let ch = chan<int>();
+    go {
+        let v = <-ch;
+        ch <- v + 1
+    }
+    ch <- 41;
+    println(<-ch);
+    let r0 = chan<string>();
+    let r1 = chan<string>();
+    go {
+        worker(0, r0);
+    }
+    go {
+        worker(1, r1);
+    }
+    println(<-r0);
+    println(<-r1);
+    let a = chan<int>(1);
+    let b = chan<int>(1);
+    a <- 10;
+    b <- 20;
+    select {
+        let x = <-a {
+            println(x)
+        }
+        let y = <-b {
+            println(y)
+        }
+    }
+    return 0;
+}

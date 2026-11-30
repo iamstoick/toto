@@ -1,0 +1,55 @@
+import "gzv.std/ws.gzv";
+
+import "gzv.std/net.gzv";
+
+import "gzv.std/http.gzv";
+
+fn server(listener: int, done: chan<Result<string, string>>) -> int {
+    done <- server_inner(listener);
+    return 0;
+}
+
+fn server_inner(listener: int) -> Result<string, string> {
+    let conn = ws_accept(listener)?;
+    let msg = ws_server_recv(conn)?;
+    ws_send_raw(conn, 1, http_text_to_bytes(msg.text)?)?;
+    ws_send_raw(conn, 8, [])?;
+    let bye = ws_server_recv(conn)?;
+    if bye.kind != "close" {
+        return Err("no close echo");
+    }
+    net_close(conn)?;
+    net_close(listener)?;
+    return Ok(msg.text);
+}
+
+fn run() -> Result<string, string> {
+    let done = chan<Result<string, string>>();
+    let listener = net_tcp_listen(48732)?;
+    go {
+        server(listener, done);
+    }
+    let sock = ws_connect("127.0.0.1", 48732, "/chat")?;
+    ws_send_text(sock, "hello")?;
+    let echo = ws_recv(sock)?;
+    println(echo.text);
+    let closing = ws_recv(sock)?;
+    println(closing.kind);
+    ws_close(sock)?;
+    let sr = <-done;
+    let want_server: Result<string, string> = Ok("hello");
+    if sr != want_server {
+        return Err("server mismatch");
+    }
+    return Ok("WS-OK");
+}
+
+fn main() -> int {
+    let r = run();
+    println(r);
+    let want: Result<string, string> = Ok("WS-OK");
+    if r != want {
+        return 1;
+    }
+    return 0;
+}

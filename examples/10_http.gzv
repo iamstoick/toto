@@ -1,0 +1,38 @@
+import "gzv.std/http.gzv";
+
+import "gzv.std/net.gzv";
+
+fn h_hello(req: HttpRequest) -> Result<HttpResponse, string> {
+    return http_text(200, "OK", "hello");
+}
+
+fn h_user(req: HttpRequest) -> Result<HttpResponse, string> {
+    let id = http_param(req.params, "id")?;
+    return http_text(200, "OK", "user:" + id);
+}
+
+fn run() -> Result<string, string> {
+    let router = http_router();
+    route_add(router, "GET", "/hello", h_hello)?;
+    route_add(router, "GET", "/users/{id}", h_user)?;
+    let opts = HttpServeOpts { expose_errors: false, max_body: 65536, keepalive_ms: 0, server_name: "toto-example" };
+    let listener = http_serve(48731, router, opts)?;
+    let copts = HttpClientOpts { max_body: 65536, redirects: 3, host_allow: [] };
+    let r1 = http_get("http://localhost:48731/hello", copts)?;
+    println(http_bytes_to_text(r1.body)?);
+    let r2 = http_get("http://localhost:48731/users/42", copts)?;
+    println(http_bytes_to_text(r2.body)?);
+    println(r2.status);
+    net_close(listener)?;
+    return Ok("HTTP-OK");
+}
+
+fn main() -> int {
+    let r = run();
+    println(r);
+    let want: Result<string, string> = Ok("HTTP-OK");
+    if r != want {
+        return 1;
+    }
+    return 0;
+}

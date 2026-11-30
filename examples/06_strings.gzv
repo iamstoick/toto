@@ -1,0 +1,19 @@
+import "gzv.std/strings.gzv";
+
+fn main() -> int {
+    let parts: Array<string> = ["a", "b", "c"];
+    println(join(parts, ","));
+    println(repeat("ab", 3));
+    println(replace("hello world", "world", "toto"));
+    println(substring("hello", 1, 4));
+    println(index_of("hello", "ll"));
+    println(starts_with("hello", "he"));
+    println(ends_with("hello", "lo"));
+    println(pad_left("42", 5, "0"));
+    println(pad_right("42", 5, "0"));
+    println(char_at("hello", 1));
+    println(trim("  spaced  "));
+    println(upper("hello"));
+    println(split("a,b,c", ","));
+    return 0;
+}

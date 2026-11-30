@@ -1,0 +1,21 @@
+fn fib(n: int) -> int {
+    if n < 2 {
+        return n;
+    } else {
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn apply_twice(f: fn(int) -> int, x: int) -> int {
+    return f(f(x));
+}
+
+fn main() -> int {
+    println(fib(10));
+    let double = fn(x: int) -> int {
+        return x * 2;
+    };
+    println(double(21));
+    println(apply_twice(double, 3));
+    return 0;
+}
