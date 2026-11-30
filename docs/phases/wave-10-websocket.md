@@ -118,3 +118,10 @@ and ships the client).
 - Fix commit (one-line signature `&PathBuf` ->
   `&Path`, interop suite green locally); rerun outcome
   recorded here on completion.
+- That rerun's `check` failed on `stdlib_table_is_complete`
+  (32 vs pinned 31): adding `gzv.std/ws` to the MODULES
+  table tripped the count pin — same shape as Wave 6's
+  bytes addition. The pin lives in `tests/project.rs`,
+  a target my local runs had skipped; full non-network
+  compiler suite is green after bumping to 32. Lesson
+  recorded: run the whole suite, not the touched subset.
