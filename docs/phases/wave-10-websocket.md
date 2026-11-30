@@ -130,3 +130,20 @@ and ships the client).
   macOS/Linux-ARM probes green; Windows probe the known
   informational failure. The final tree is now
   CI-confirmed green on this run.
+- Run 46355259761 (head `ffbffe5`, the CI-record commit):
+  `check` failed in `drain_under_load_then_exit_clean`
+  (the drain flag file never appeared within its 10 s
+  window — a SIGTERM/drain timing test with sleeps and
+  rendezvous windows). No plausible mechanism links it
+  to this diff (scheduler init adds microseconds of
+  CPU, no I/O, no locks; the test exercises HTTP
+  serving, signals, and file flags, none of which this
+  wave touches); it passes locally (2/2 in 5.69 s).
+  The abort came early enough that later test targets
+  (including the new `ws` interop suite and the rest
+  of `corpus`) never started — 19 suites green, drain
+  the lone failure. Diagnosed as CI-load flake per the
+  Wave 4 precedent; reran the failed `check` job, which
+  went SUCCESS in full (including the ws interop
+  suites and the complete corpus). Final tree
+  CI-confirmed green.
