@@ -92,5 +92,13 @@ oracle, now with `--tls` server/client modes on ports
 full corpus suite pass; stdlib `toto test` 27/27
 (includes `test_ws.gzv`).
 
-CI: run <id> (<head>) — <outcome>; recorded here after
-the push watches it to terminal state.
+CI: run 46395667475 (head d7f3f9b) — Success:
+check + release-gates + bench + macOS/Linux ARM64 probes
+green, Windows probe informational under
+continue-on-error. Two findings on the way: run
+46392186612 (head 6cc67de) failed check on clippy
+`-D warnings` (`unused_mut` in the new wss interop test —
+fixed in d7f3f9b), and the rerun then failed on the known
+`drain_under_load_then_exit_clean` flake (flag-file timing,
+unrelated to this wave; reran green per standing
+practice).
