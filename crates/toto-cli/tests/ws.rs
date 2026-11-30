@@ -10,8 +10,9 @@
 //!   unmasked echo, masked close, close echo.
 //! - Python client vs toto server: the mirror image.
 //!
-//! Ports 48623-48624 are unique to this file (corpus uses
-//! 48621-48622 for toto-vs-toto, 4851x/4842x are taken).
+//! Ports 48623-48624 (ws) and 48633-48634 (wss) are unique
+//! to this file (corpus uses 48621-48622 for toto-vs-toto,
+//! proj29 uses 48631-48632, 4851x/4842x are taken).
 //! Skipped without `python3` (same gate pattern as the git
 //! tests' `git_available`).
 
@@ -222,7 +223,7 @@ fn toto_wss_client_against_python_tls_server() {
     let key = repo_pem("server-key.pem");
     std::fs::write(dir.join("server-cert.pem"), &cert).expect("write cert");
     std::fs::write(dir.join("server-key.pem"), &key).expect("write key");
-    let mut server = ReadyChild::spawn(
+    let server = ReadyChild::spawn(
         {
             let mut c = Command::new("python3");
             c.arg(ref_script())
