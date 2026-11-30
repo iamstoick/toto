@@ -16,7 +16,7 @@
 //! tests' `git_available`).
 
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -55,7 +55,7 @@ fn python3_available() -> bool {
 
 /// Block until a child-created ready file appears (deadline
 /// names the straggler instead of hanging the suite).
-fn wait_for_ready(path: &PathBuf, what: &str) {
+fn wait_for_ready(path: &Path, what: &str) {
     let start = std::time::Instant::now();
     while start.elapsed() < Duration::from_secs(20) {
         if path.is_file() {

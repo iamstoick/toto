@@ -104,3 +104,17 @@ and ships the client).
   goodbyes where the tester needs the peer's answer;
   `ws_close` is built on it.
 - Full gate green + CI green (recorded below on push).
+
+## CI record
+
+- Run 46343287033 (head `a109bd2`, the Wave 10 commit):
+  `check` failed in 2 minutes — clippy `ptr_arg`
+  (`&PathBuf` in the new `ws.rs` test helper) under the
+  `-D warnings` gate. Local `cargo clippy` runs had
+  scoped to the lib and never compiled the new test
+  target with deny on; diagnosis straight from the gate
+  log (exact lint + suggested fix); no product code
+  touched.
+- Fix commit (one-line signature `&PathBuf` ->
+  `&Path`, interop suite green locally); rerun outcome
+  recorded here on completion.
