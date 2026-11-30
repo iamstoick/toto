@@ -125,3 +125,8 @@ and ships the client).
   a target my local runs had skipped; full non-network
   compiler suite is green after bumping to 32. Lesson
   recorded: run the whole suite, not the touched subset.
+- Run 46349962394 (head `af9b5c6`, the pin bump):
+  SUCCESS — check + release-gates + bench +
+  macOS/Linux-ARM probes green; Windows probe the known
+  informational failure. The final tree is now
+  CI-confirmed green on this run.
