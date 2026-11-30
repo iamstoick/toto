@@ -23,6 +23,7 @@ import base64
 import hashlib
 import os
 import socket
+import ssl
 import struct
 import sys
 
@@ -104,13 +105,17 @@ def send_frame(sock, opcode, payload, mask):
     sock.sendall(header + payload)
 
 
-def run_server(port):
+def run_server(port, cert=None, key=None):
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", port))
     srv.listen(1)
     print("READY", flush=True)
     conn, _ = srv.accept()
+    if cert is not None:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        conn = ctx.wrap_socket(conn, server_side=True)
     try:
         head = read_headers(conn)
         start, headers = parse_headers(head)
@@ -146,8 +151,14 @@ def run_server(port):
         srv.close()
 
 
-def run_client(port):
+def run_client(port, ca=None):
     sock = socket.create_connection(("127.0.0.1", port))
+    if ca is not None:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(cafile=ca)
+        sock = ctx.wrap_socket(sock, server_hostname="localhost")
     print("READY", flush=True)
     try:
         key = base64.b64encode(os.urandom(16)).decode("latin-1")
@@ -184,14 +195,18 @@ def run_client(port):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        print("usage: ws_ref.py server|client PORT", file=sys.stderr)
+    if len(sys.argv) < 3:
+        print(
+            "usage: ws_ref.py server PORT [CERT KEY] | client PORT [CA]",
+            file=sys.stderr,
+        )
         sys.exit(2)
     mode, port = sys.argv[1], int(sys.argv[2])
+    rest = sys.argv[3:]
     if mode == "server":
-        run_server(port)
+        run_server(port, *rest[:2])
     elif mode == "client":
-        run_client(port)
+        run_client(port, *rest[:1])
     else:
         print("unknown mode: " + mode, file=sys.stderr)
         sys.exit(2)

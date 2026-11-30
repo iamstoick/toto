@@ -1,4 +1,5 @@
-//! `gzv.std/ws` — WebSocket client (Wave 10, RFC 6455, `ws://` only).
+//! `gzv.std/ws` — WebSocket client (Wave 10, RFC 6455;
+//! `ws://` natively, `wss://` over `gzv.std/tls` in Wave 11).
 //!
 //! Framing over `gzv.std/net` TCP handles (the M:N poller parks
 //! waits; nothing here ever blocks a worker). The two operations
@@ -24,6 +25,7 @@ import "gzv.std/bytes.gzv";
 import "gzv.std/crypto.gzv";
 import "gzv.std/http.gzv";
 import "gzv.std/strings.gzv";
+import "gzv.std/tls.gzv";
 
 unsafe extern "C" {
     fn toto_rt_ws_mask(data: Array<int>, key: Array<int>) -> Array<int>;
@@ -476,5 +478,244 @@ pub fn ws_close(sock: int) -> Result<unit, string> {
 pub fn ws_send_raw(sock: int, opcode: int, payload: Array<int>) -> Result<unit, string> {
     let frame = ws_encode_frame(opcode, payload, [])?;
     net_send_all(sock, frame)?;
+    return Ok(());
+}
+
+/// Best-effort TLS close: handshake/frame failures already
+/// have an error to report; a close failure must not mask it.
+fn wss_shut(sock: int) -> unit {
+    let cr = tls_close(sock);
+    let ok: Result<int, string> = Ok(0);
+    if cr == ok {
+        return ();
+    }
+    return ();
+}
+
+/// Read exactly n bytes over TLS (same shape as the plain
+/// reader; TLS records may split anywhere, so the loop is
+/// identical — only the transport call differs).
+fn wss_read_exact(sock: int, n: int) -> Result<Array<int>, string> {
+    let mut out: Array<int> = [];
+    let mut got = 0;
+    while got < n {
+        let chunk = tls_recv(sock, n - got)?;
+        if len(chunk) == 0 {
+            return Err("wss: connection closed mid-frame");
+        }
+        out = bytes_concat(out, chunk);
+        got = got + len(chunk);
+    }
+    return Ok(out);
+}
+
+/// Read a TLS handshake response/error head, byte at a time
+/// (same no-over-read rule as the plain reader: a pipelined
+/// 101+first-frame would otherwise be swallowed).
+fn wss_read_headers(sock: int) -> Result<string, string> {
+    let mut text = "";
+    while !contains(text, "\r\n\r\n") {
+        if len(text) > 8192 {
+            return Err("wss: headers too large");
+        }
+        let chunk = tls_recv(sock, 1)?;
+        if len(chunk) == 0 {
+            return Err("wss: connection closed during handshake");
+        }
+        text = text + http_bytes_to_text(chunk)?;
+    }
+    return Ok(text);
+}
+
+/// Open a `wss://` connection: TCP connect, TLS upgrade with
+/// CA verification, then the same HTTP Upgrade handshake and
+/// strict validation as `ws_connect`. Returns the socket for
+/// the `wss_*` family (`tls_close` shuts it down).
+pub fn wss_connect(host: string, port: int, path: string, ca_pem: string) -> Result<int, string> {
+    let sock = net_tcp_connect(host, port)?;
+    let tls = tls_client_connect(sock, ca_pem)?;
+    let key_bytes = crypto_random(16)?;
+    let key = bytes_b64_encode(key_bytes);
+    let req = "GET " + path + " HTTP/1.1\r\n"
+        + "Host: " + host + ":" + to_string(port) + "\r\n"
+        + "Upgrade: websocket\r\n"
+        + "Connection: Upgrade\r\n"
+        + "Sec-WebSocket-Key: " + key + "\r\n"
+        + "Sec-WebSocket-Version: 13\r\n"
+        + "\r\n";
+    tls_send_all(tls, http_text_to_bytes(req)?)?;
+    let head = wss_read_headers(tls)?;
+    let status = substring(head, 0, index_of(head, "\r\n"));
+    if !starts_with(status, "HTTP/1.1 101") && !starts_with(status, "HTTP/1.0 101") {
+        wss_shut(tls);
+        return Err("wss: handshake refused: " + status);
+    }
+    let upgrade = lower(ws_header_value(head, "upgrade"));
+    if upgrade != "websocket" {
+        wss_shut(tls);
+        return Err("wss: handshake missing Upgrade: websocket");
+    }
+    let accept = ws_header_value(head, "sec-websocket-accept");
+    let want = ws_expected_accept(key)?;
+    if accept != want {
+        wss_shut(tls);
+        return Err("wss: handshake accept mismatch");
+    }
+    return Ok(tls);
+}
+
+/// Accept a server-side `wss://` connection: TCP accept, TLS
+/// upgrade with `cert_pem`/`key_pem`, then the same Upgrade
+/// validation and 101 as `ws_accept`. Returns the socket for
+/// the `wss_*` family.
+pub fn wss_accept(listener: int, cert_pem: string, key_pem: string) -> Result<int, string> {
+    let conn = net_accept(listener)?;
+    let tls = tls_server_accept(conn, cert_pem, key_pem)?;
+    let req = wss_read_headers(tls)?;
+    let line = substring(req, 0, index_of(req, "\r\n"));
+    if !starts_with(line, "GET ") {
+        wss_shut(tls);
+        return Err("wss: not a websocket handshake: " + line);
+    }
+    let upgrade = lower(ws_header_value(req, "upgrade"));
+    if upgrade != "websocket" {
+        wss_shut(tls);
+        return Err("wss: client did not request upgrade");
+    }
+    let connection = lower(ws_header_value(req, "connection"));
+    if !contains(connection, "upgrade") {
+        wss_shut(tls);
+        return Err("wss: client connection missing Upgrade");
+    }
+    let key = ws_header_value(req, "sec-websocket-key");
+    if key == "" {
+        wss_shut(tls);
+        return Err("wss: client missing Sec-WebSocket-Key");
+    }
+    let version = ws_header_value(req, "sec-websocket-version");
+    if version != "13" {
+        wss_shut(tls);
+        return Err("wss: unsupported version: " + version);
+    }
+    let accept = ws_expected_accept(key)?;
+    let resp = "HTTP/1.1 101 Switching Protocols\r\n"
+        + "Upgrade: websocket\r\n"
+        + "Connection: Upgrade\r\n"
+        + "Sec-WebSocket-Accept: " + accept + "\r\n"
+        + "\r\n";
+    tls_send_all(tls, http_text_to_bytes(resp)?)?;
+    return Ok(tls);
+}
+
+/// Send one frame over TLS, always masked (client side —
+/// same rule as `ws_send_frame`, same fresh randomness).
+fn wss_send_frame(sock: int, opcode: int, payload: Array<int>) -> Result<unit, string> {
+    let key = crypto_random(4)?;
+    let frame = ws_encode_frame(opcode, payload, key)?;
+    tls_send_all(sock, frame)?;
+    return Ok(());
+}
+
+/// Send a text message over TLS (one masked frame).
+pub fn wss_send_text(sock: int, text: string) -> Result<unit, string> {
+    wss_send_frame(sock, 1, http_text_to_bytes(text)?)?;
+    return Ok(());
+}
+
+/// Send a binary message over TLS (one masked frame).
+pub fn wss_send_bytes(sock: int, data: Array<int>) -> Result<unit, string> {
+    wss_send_frame(sock, 2, data)?;
+    return Ok(());
+}
+
+/// Read one message frame over TLS, client side (`as_client`)
+/// or server side. Same rules as `ws_next_frame`: ping
+/// auto-answered with the direction-correct masking,
+/// unsolicited pongs skipped, close arrives as a message,
+/// wrong-direction masking is loud.
+fn wss_next_frame(sock: int, as_client: bool) -> Result<WsMsg, string> {
+    while true {
+        let head = wss_read_exact(sock, 2)?;
+        let b1 = head[1];
+        let masked = b1 >= 128;
+        if as_client && masked {
+            return Err("wss: server sent masked frame");
+        } else {
+        }
+        if !as_client && !masked {
+            return Err("wss: client must mask frames");
+        } else {
+        }
+        let len0 = if masked { b1 - 128 } else { b1 };
+        let mut total = 2;
+        if len0 == 126 {
+            let ext = wss_read_exact(sock, 2)?;
+            total = 4 + bytes_u16be(ext, 0);
+        } else if len0 == 127 {
+            let ext = wss_read_exact(sock, 8)?;
+            let hi = bytes_u32be(ext, 0);
+            let lo = bytes_u32be(ext, 4);
+            if hi != 0 {
+                return Err("wss: frame too large");
+            }
+            total = 10 + lo;
+        } else {
+            total = 2 + len0;
+        }
+        if masked {
+            total = total + 4;
+        }
+        let rest = wss_read_exact(sock, total - 2)?;
+        let msg = ws_decode_frame(bytes_concat(head, rest))?;
+        if msg.kind == "ping" {
+            if as_client {
+                wss_send_frame(sock, 10, msg.data)?;
+            } else {
+                wss_send_raw(sock, 10, msg.data)?;
+            }
+        } else if msg.kind == "pong" {
+        } else {
+            return Ok(msg);
+        }
+    }
+    return Err("wss: unreachable");
+}
+
+/// Read one message frame over TLS, client side. See
+/// `ws_next_frame` for the control-frame rules, enforced
+/// the same way over TLS.
+pub fn wss_recv(sock: int) -> Result<WsMsg, string> {
+    return wss_next_frame(sock, true);
+}
+
+/// Read one message frame over TLS, server side: the peer
+/// MUST mask. Pair with `wss_accept` + `wss_send_raw`.
+pub fn wss_server_recv(sock: int) -> Result<WsMsg, string> {
+    return wss_next_frame(sock, false);
+}
+
+/// Send a close frame over TLS without shutting down (half
+/// close): the peer's answering close arrives as a normal
+/// `wss_recv` message.
+pub fn wss_send_close(sock: int) -> Result<unit, string> {
+    wss_send_frame(sock, 8, [])?;
+    return Ok(());
+}
+
+/// Send a close frame over TLS and shut the socket. Call it
+/// after receiving a `close` message; to read the peer's
+/// answering close first, use `wss_send_close` + `wss_recv`
+/// + `tls_close`.
+pub fn wss_close(sock: int) -> Result<unit, string> {
+    wss_send_close(sock)?;
+    tls_close(sock)?;
+    return Ok(());
+}
+
+/// Send an unmasked frame over TLS (server side only).
+/// Test and tooling helper for `wss_accept`ed sockets.
+pub fn wss_send_raw(sock: int, opcode: int, payload: Array<int>) -> Result<unit, string> {
+    let frame = ws_encode_frame(opcode, payload, [])?;
+    tls_send_all(sock, frame)?;
     return Ok(());
 }

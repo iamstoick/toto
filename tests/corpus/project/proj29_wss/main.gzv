@@ -1,0 +1,152 @@
+// Wave 11 WebSocket-over-TLS loopback (toto client <-> toto
+// server through `gzv.std/ws` wss_* plus `gzv.std/tls`).
+// Mirrors proj28_ws exactly — text + binary echo, ping/pong
+// (auto), masked-server rejection, close handshake both
+// ways — over TLS sessions on 127.0.0.1:48631/48632 with the
+// checked-in test PKI (fixtures/, same CA as the proj15 TLS
+// tests). Deterministic under the single-worker schedule.
+
+import "gzv.std/ws.gzv";
+import "gzv.std/net.gzv";
+import "gzv.std/http.gzv";
+import "gzv.std/tls.gzv";
+
+fn wss_echo_client(port: int, ca: string, out: chan<Result<string, string>>) -> int {
+    out <- wss_echo_client_inner(port, ca);
+    return 0;
+}
+
+fn wss_echo_client_inner(port: int, ca: string) -> Result<string, string> {
+    let sock = wss_connect("127.0.0.1", port, "/chat", ca)?;
+    wss_send_text(sock, "hello")?;
+    let echo = wss_recv(sock)?;
+    if echo.kind != "text" || echo.text != "hello" {
+        return Err("bad text echo");
+    }
+    wss_send_bytes(sock, [1, 2, 3])?;
+    let echo2 = wss_recv(sock)?;
+    if echo2.kind != "binary" {
+        return Err("bad binary echo");
+    }
+    let closing = wss_recv(sock)?;
+    if closing.kind != "close" {
+        return Err("no close frame");
+    }
+    wss_close(sock)?;
+    return Ok("WSS-CLIENT-OK");
+}
+
+fn wss_echo_server(listener: int, cert: string, key: string, out: chan<Result<string, string>>) -> int {
+    out <- wss_echo_server_inner(listener, cert, key);
+    return 0;
+}
+
+fn wss_echo_server_inner(listener: int, cert: string, key: string) -> Result<string, string> {
+    let conn = wss_accept(listener, cert, key)?;
+    let msg = wss_server_recv(conn)?;
+    if msg.kind != "text" || msg.text != "hello" {
+        return Err("bad text echo");
+    }
+    wss_send_raw(conn, 1, http_text_to_bytes(msg.text)?)?;
+    let bin = wss_server_recv(conn)?;
+    if bin.kind != "binary" {
+        return Err("bad binary echo");
+    }
+    wss_send_raw(conn, 2, bin.data)?;
+    wss_send_raw(conn, 9, http_text_to_bytes("pp")?)?;
+    let raw = wss_read_exact(conn, 2)?;
+    if raw != [138, 130] {
+        return Err("no pong header");
+    }
+    let rest = wss_read_exact(conn, 6)?;
+    if len(rest) != 6 {
+        return Err("short pong");
+    }
+    let key = [rest[0], rest[1], rest[2], rest[3]];
+    let enc = [rest[4], rest[5]];
+    let plain = ws_mask(enc, key)?;
+    let want_pp = http_text_to_bytes("pp")?;
+    if plain != want_pp {
+        return Err("bad pong payload");
+    }
+    wss_send_raw(conn, 8, [])?;
+    let bye = wss_server_recv(conn)?;
+    if bye.kind != "close" {
+        return Err("no close echo");
+    }
+    tls_close(conn)?;
+    net_close(listener)?;
+    return Ok("WSS-SERVER-OK");
+}
+
+fn run_echo(ca: string, cert: string, key: string) -> Result<string, string> {
+    let listener = net_tcp_listen(48631)?;
+    let done = chan<Result<string, string>>(1);
+    go {
+        wss_echo_server(listener, cert, key, done);
+    }
+    let cr = wss_echo_client_inner(48631, ca)?;
+    if cr != "WSS-CLIENT-OK" {
+        return Err("client mismatch");
+    }
+    let want_server: Result<string, string> = Ok("WSS-SERVER-OK");
+    let sr = <-done;
+    if sr != want_server {
+        return Err("server mismatch");
+    }
+    return Ok(cr);
+}
+
+fn wss_masked_server(listener: int, cert: string, key: string, out: chan<Result<string, string>>) -> int {
+    out <- wss_masked_server_inner(listener, cert, key);
+    return 0;
+}
+
+fn wss_masked_server_inner(listener: int, cert: string, key: string) -> Result<string, string> {
+    let conn = net_accept(listener)?;
+    let tls = tls_server_accept(conn, cert, key)?;
+    let head = wss_read_headers(tls)?;
+    let hkey = ws_header_value(head, "sec-websocket-key");
+    let accept = ws_expected_accept(hkey)?;
+    let resp = "HTTP/1.1 101 Switching Protocols\r\n"
+        + "Upgrade: websocket\r\n"
+        + "Connection: Upgrade\r\n"
+        + "Sec-WebSocket-Accept: " + accept + "\r\n"
+        + "\r\n";
+    tls_send_all(tls, http_text_to_bytes(resp)?)?;
+    tls_send_all(tls, [129, 130, 1, 2, 3, 4, 73, 107])?;
+    tls_close(tls)?;
+    net_close(listener)?;
+    return Ok("WSS-MASKED-SERVED");
+}
+
+fn run_masked_rejected(ca: string, cert: string, key: string) -> Result<string, string> {
+    let listener = net_tcp_listen(48632)?;
+    let done = chan<Result<string, string>>(1);
+    go {
+        wss_masked_server(listener, cert, key, done);
+    }
+    let sock = wss_connect("127.0.0.1", 48632, "/chat", ca)?;
+    wss_recv(sock)?;
+    tls_close(sock)?;
+    let sr = <-done;
+    let want_served: Result<string, string> = Ok("WSS-MASKED-SERVED");
+    if sr != want_served {
+        return Err("server mismatch");
+    }
+    return Err("masked server frame accepted");
+}
+
+fn main() -> int {
+    let ca = read_file("fixtures/ca.pem");
+    let cert = read_file("fixtures/server-cert.pem");
+    let key = read_file("fixtures/server-key.pem");
+    println(run_echo(ca, cert, key));
+    let want: Result<string, string> = Err("wss: server sent masked frame");
+    if run_masked_rejected(ca, cert, key) == want {
+        println("Ok(WSS-MASKED-REJECTED)");
+    } else {
+        println("FAIL masked-server accepted");
+    }
+    return 0;
+}
