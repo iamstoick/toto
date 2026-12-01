@@ -26,7 +26,7 @@ fn server_inner(listener: int) -> Result<string, string> {
 fn run() -> Result<string, string> {
     let done = chan<Result<string, string>>();
     let listener = net_tcp_listen(48732)?;
-    go {
+    spawn {
         server(listener, done);
     }
     let sock = ws_connect("127.0.0.1", 48732, "/chat")?;

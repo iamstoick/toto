@@ -385,7 +385,7 @@ fn run() -> Result<string, string> {
     println("metrics=200:match");
     print(body);
     // Traced cross-service demo: main starts the root client span,
-    // the front service continues it across a go block, and the
+    // the front service continues it across a spawn block, and the
     // data service continues it across the service boundary.
     let troot = trace_begin(tracer, ctx_background(), "test-front-call", "client", "refsvc-front")?;
     let tctx = trace_ctx(ctx_background(), troot);

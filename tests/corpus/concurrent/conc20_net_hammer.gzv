@@ -195,13 +195,13 @@ fn run() -> Result<string, string> {
     let counts = chan<Result<int, string>>(4);
     let oks = chan<int>(4);
     for c in 0..4 {
-        go {
+        spawn {
             run_client(c, port, oks);
         }
     }
     for c in 0..4 {
         let conn = n_accept(listener)?;
-        go {
+        spawn {
             serve_conn(conn, counts);
         }
     }

@@ -36,16 +36,16 @@ fn worker(iters: int, n: int) -> int {
 
 fn main() -> int {
     let ch = chan<int>(4);
-    go {
+    spawn {
         ch <- worker(300, 200)
     }
-    go {
+    spawn {
         ch <- worker(300, 200)
     }
-    go {
+    spawn {
         ch <- worker(300, 200)
     }
-    go {
+    spawn {
         ch <- worker(300, 200)
     }
     let mut total = 0;

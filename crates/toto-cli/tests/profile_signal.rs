@@ -18,7 +18,7 @@ const WORKLOAD: &str = r#"fn burn(n: int) -> int {
 
 fn main() -> int {
     let done = chan<int>(1);
-    go {
+    spawn {
         done <- burn(12000000);
     }
     let v = <-done;

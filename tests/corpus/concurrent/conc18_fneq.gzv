@@ -5,7 +5,7 @@ fn main() -> int {
     let h = f;
     let g = fn(a: int) -> int { return a; };
     let c = chan<int>();
-    go {
+    spawn {
         c <- 1;
     }
     let x = <-c;

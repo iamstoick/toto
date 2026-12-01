@@ -211,7 +211,7 @@ pub enum StmtKind {
     },
     /// `go <block>`: spawn a child task in the enclosing scope (Phase 3).
     /// Yields `unit`; completion is observed through scopes and channels.
-    Go {
+    Spawn {
         body: Box<Block>,
     },
     /// `select` with guarded cases and an optional trailing `default`.

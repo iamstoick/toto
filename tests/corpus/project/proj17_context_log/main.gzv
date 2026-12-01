@@ -3,7 +3,7 @@
 // installed context with no per-call-site plumbing).
 //
 // The buffer sink captures the live records (real clock, real slot
-// inheritance across `go`); each line is re-printed with its
+// inheritance across `spawn`); each line is re-printed with its
 // nondeterministic `ts` normalized to 0, so the golden stays exact
 // while proving the full live pipeline. Deterministic by
 // construction: no ports, fds, or timing in the output.
@@ -91,7 +91,7 @@ fn t_pipeline() -> Result<bool, string> {
     log_error("upstream timeout")?;
     // Spawned AFTER install: the child inherits the request context.
     let done = chan<int>(1);
-    go {
+    spawn {
         let r = log_error("child-handler");
         let want: Result<int, string> = Ok(0);
         if r != want {

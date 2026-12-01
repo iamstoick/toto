@@ -50,7 +50,7 @@ run them in this order:
    (`Result`/`Option`, `?`, explicit checks), `04_structs`,
    `05_arrays`, `06_strings`.
 2. **Real programs** — `07_files` (read/write files),
-   `08_json`, `09_concurrency` (`go`, channels, `select`),
+   `08_json`, `09_concurrency` (`spawn`, channels, `select`),
    `11_crypto` (SHA-256 against a published vector).
 3. **Networked services** — `10_http` (router + server + client
    in one program), `12_websocket` (echo + close handshake).

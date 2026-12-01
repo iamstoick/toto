@@ -30,16 +30,16 @@ fn main() -> int {
         }
         i = i + 1;
     }
-    // Freeze the chunks into immutable bindings: `go` blocks cannot
+    // Freeze the chunks into immutable bindings: `spawn` blocks cannot
     // capture `mut` bindings by reference (D3).
     let chunk0 = lo;
     let chunk1 = hi;
     let r0 = chan<Array<int>>();
     let r1 = chan<Array<int>>();
-    go {
+    spawn {
         r0 <- scan(chunk0, needle);
     }
-    go {
+    spawn {
         r1 <- scan(chunk1, needle);
     }
     let a: Array<int> = <-r0;

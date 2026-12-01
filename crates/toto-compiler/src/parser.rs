@@ -1271,13 +1271,13 @@ impl Parser<'_> {
                     span,
                 )))
             }
-            TokenKind::Go => {
+            TokenKind::Spawn => {
                 self.bump();
                 let body = Box::new(self.parse_block().map_err(|_| {
                     self.sync_stmt();
                 })?);
                 let span = start.merge(body.span);
-                Ok(StmtOut::Stmt(Sp::new(StmtKind::Go { body }, span)))
+                Ok(StmtOut::Stmt(Sp::new(StmtKind::Spawn { body }, span)))
             }
             TokenKind::Select => {
                 self.bump();
@@ -1838,15 +1838,16 @@ impl Parser<'_> {
                 }
                 Ok(Sp::new(ExprKind::Var(name), start))
             }
-            // `go` is a statement (spec §13.2); it cannot start an
+            // `spawn` is a statement (spec §13.2); it cannot start an
             // expression. (The `<-` prefix is intercepted by
             // `parse_unary`, so no `LtMinus` arm is needed here.)
-            TokenKind::Go => {
+            TokenKind::Spawn => {
                 self.bump();
                 let span = start.merge(self.prev_span());
                 self.error(
                     "E0101",
-                    "expected expression, found `go` (`go` blocks are statements)".to_string(),
+                    "expected expression, found `spawn` (`spawn` blocks are statements)"
+                        .to_string(),
                     span,
                     None,
                 );

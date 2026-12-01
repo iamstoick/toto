@@ -1,7 +1,7 @@
 // stdlib log tests: run with `toto test` from stdlib/.
 //
 // This file intentionally imports NEITHER `gzv.std/context.gzv`
-// (which contains a `go`, forcing the executor) NOR anything
+// (which contains a `spawn`, forcing the executor) NOR anything
 // concurrent: it runs on the SEQUENTIAL interpreter, covering the
 // interpreter-side clock/context/log arms. The three context slot
 // externs below are declared locally for slot setup (no duplicate:

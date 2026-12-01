@@ -8,7 +8,7 @@
 //!   follow-up, not silent smoothing).
 //! - Coverable units are `Stmt` nodes plus if/while/for arm
 //!   outcomes. Tails, state initializers, and migrate bodies are
-//!   not statements and never execute here; `go`/`select` hit
+//!   not statements and never execute here; `spawn`/`select` hit
 //!   the E0215 routing tripwire instead of executing, so they
 //!   contribute no branch arms (their statements stay listed
 //!   and read zero, which is exactly what happened).
@@ -155,13 +155,13 @@ fn collect_inventory_inner(program: &crate::ast::Program, with_select: bool) -> 
                     });
                     self.block(body);
                 }
-                // `go` bodies never execute in the sequential
+                // `spawn` bodies never execute in the sequential
                 // interpreter (E0215 tripwire) but DO run under the
                 // runtime executor: they are walked so nested
                 // statements are attributed, not silently dropped.
                 // (Hits land only in concurrent runs; sequential
                 // reports list them at zero, as before.)
-                StmtKind::Go { body } => self.block(body),
+                StmtKind::Spawn { body } => self.block(body),
                 StmtKind::Select { cases, default } => {
                     // Sequential `select` never executes (E0215), so
                     // the point exists only in the concurrent

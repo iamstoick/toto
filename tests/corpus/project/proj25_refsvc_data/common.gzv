@@ -273,11 +273,11 @@ fn h_user_factory(svc: RefsDat, reg: MetricsRegistry, tracer: Tracer) -> fn(Http
 // Front door: verifies the bearer token like the data service,
 // then calls through over TLS with the trace propagated in a
 // `traceparent` header. The hop runs in a spawned task so the
-// trace crosses a go block (spawn inheritance carries the
+// trace crosses a spawn block (spawn inheritance carries the
 // context); the result comes back over a channel (which carries
 // data only, per ADR-009 — the receiver keeps its own ctx).
 // One front-to-data hop: runs in a spawned task so the trace
-// crosses a go block (spawn inheritance carries the context;
+// crosses a spawn block (spawn inheritance carries the context;
 // see the ctx_set_current call at the spawn site). Returns int
 // like the F1 load workers; the Result travels the channel.
 fn front_hop(tracer: Tracer, tokh: string, did: string, data_base: string, ca: string, copts: HttpClientOpts, out: chan<Result<HttpClientResp, string>>) -> int {
@@ -316,7 +316,7 @@ pub fn h_front_factory(svc: RefsDat, tracer: Tracer, data_base: string, ca: stri
         // channel below carries the response only, never context.
         ctx_set_current(trace_ctx(xctx, begun))?;
         let out = chan<Result<HttpClientResp, string>>(1);
-        go {
+        spawn {
             front_hop(tracer, tokh, did, data_base, ca, copts, out);
         }
         let r = <-out;

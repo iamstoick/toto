@@ -1,7 +1,7 @@
 import "lib/worker.gzv";
 fn main() -> int {
     let c = chan<int>(1);
-    go {
+    spawn {
         produce(c);
     }
     println(<-c);

@@ -88,7 +88,7 @@ pub fn parse_and_check(src: &str) -> Result<(Program, CheckedProgram), Vec<Diag>
 /// Lex, parse, and interpret a source file. Never panics on user input:
 /// every failure surfaces as `Static` or `RuntimePanic`.
 ///
-/// Sequential programs only: concurrent programs (those using `go`,
+/// Sequential programs only: concurrent programs (those using `spawn`,
 /// channels, `select`, or `close`) are rejected by the routing tripwire
 /// (`E0215`) — run them through `toto run`, which routes to the runtime
 /// executor.

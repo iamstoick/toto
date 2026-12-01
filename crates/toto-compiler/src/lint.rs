@@ -97,7 +97,7 @@ fn unreachable_in_stmt(stmt: &StmtKind, out: &mut Vec<Diag>) {
             unreachable_in_expr(iter, out);
             unreachable_in_block(body, out);
         }
-        StmtKind::Go { body } => unreachable_in_block(body, out),
+        StmtKind::Spawn { body } => unreachable_in_block(body, out),
         StmtKind::Select { cases, default } => {
             for case in cases {
                 match case {
@@ -217,7 +217,7 @@ impl UseScopes {
                 // shadowing, never flagged.
                 self.walk_block(body, &[(name.clone(), *name_span, false)], out);
             }
-            StmtKind::Go { body } => self.walk_block(body, &[], out),
+            StmtKind::Spawn { body } => self.walk_block(body, &[], out),
             StmtKind::Select { cases, default } => {
                 for case in cases {
                     match case {
@@ -638,7 +638,7 @@ impl RefCollector<'_> {
                 self.collect_expr(iter);
                 self.collect_block(body);
             }
-            StmtKind::Go { body } => self.collect_block(body),
+            StmtKind::Spawn { body } => self.collect_block(body),
             StmtKind::Select { cases, default } => {
                 for case in cases {
                     match case {

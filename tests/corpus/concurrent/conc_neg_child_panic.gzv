@@ -4,7 +4,7 @@ fn boom() -> int {
 }
 fn main() -> int {
     let ch = chan<int>(1);
-    go {
+    spawn {
         let v = boom();
         ch <- v
     }

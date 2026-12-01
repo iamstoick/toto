@@ -213,7 +213,7 @@ pub fn compile_to_object(
         for (id, kind, body) in &pending {
             let nparams = match kind {
                 BodyKind::Closure => body.params.len() + 1,
-                BodyKind::Go => 0,
+                BodyKind::Spawn => 0,
                 BodyKind::TopLevel => {
                     return Err(format!(
                         "top-level body in the body table (unreachable): {}",
@@ -290,7 +290,7 @@ fn define_body(
     let cl_id = sess.funcs[&name];
     let nparams = match kind {
         BodyKind::Closure => body.params.len() + 1,
-        BodyKind::Go => 0,
+        BodyKind::Spawn => 0,
         BodyKind::TopLevel => {
             return Err(SubsetError {
                 func: name.clone(),

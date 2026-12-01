@@ -332,9 +332,9 @@ impl F {
                 self.emit_block(body);
                 self.out.push('\n');
             }
-            StmtKind::Go { body } => {
+            StmtKind::Spawn { body } => {
                 self.pad();
-                self.out.push_str("go ");
+                self.out.push_str("spawn ");
                 self.emit_block(body);
                 self.out.push('\n');
             }

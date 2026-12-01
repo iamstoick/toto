@@ -82,7 +82,7 @@ fn wss_echo_server_inner(listener: int, cert: string, key: string) -> Result<str
 fn run_echo(ca: string, cert: string, key: string) -> Result<string, string> {
     let listener = net_tcp_listen(48631)?;
     let done = chan<Result<string, string>>(1);
-    go {
+    spawn {
         wss_echo_server(listener, cert, key, done);
     }
     let cr = wss_echo_client_inner(48631, ca)?;
@@ -123,7 +123,7 @@ fn wss_masked_server_inner(listener: int, cert: string, key: string) -> Result<s
 fn run_masked_rejected(ca: string, cert: string, key: string) -> Result<string, string> {
     let listener = net_tcp_listen(48632)?;
     let done = chan<Result<string, string>>(1);
-    go {
+    spawn {
         wss_masked_server(listener, cert, key, done);
     }
     let sock = wss_connect("127.0.0.1", 48632, "/chat", ca)?;

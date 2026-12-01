@@ -9,7 +9,7 @@ fn main() -> int {
     let a = sign(5);
     let b = sign(0 - 3);
     let ch = chan<int>(1);
-    go {
+    spawn {
         let mut total = 0;
         for i in 0..3 {
             total = total + i;

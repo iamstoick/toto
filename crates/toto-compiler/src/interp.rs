@@ -846,7 +846,7 @@ impl Interp {
             // Concurrent constructs never reach the sequential tree-walker
             // in production: `toto run` routes `uses_concurrency` programs
             // to the runtime executor. This arm is a routing tripwire.
-            StmtKind::Go { .. } | StmtKind::Select { .. } => Err(panic(
+            StmtKind::Spawn { .. } | StmtKind::Select { .. } => Err(panic(
                 "E0215",
                 "concurrent construct reached the sequential interpreter (internal routing error)"
                     .to_string(),

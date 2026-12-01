@@ -96,7 +96,7 @@ fn blocking_file_io_parity() {
     let data = tmp("data.txt");
     let missing = tmp("missing.txt");
     let _ = std::fs::remove_file(&missing);
-    // No `go`: sequential programs run on both the interpreter and
+    // No `spawn`: sequential programs run on both the interpreter and
     // the runtime executor (sequential differential), so this is a
     // pure builtin-parity check through the blocking pool.
     let src = parity_src(&data.to_string_lossy(), &missing.to_string_lossy());
@@ -120,7 +120,7 @@ fn blocking_fifo_nonstall_order() {
         r#"
 fn main() -> int {{
     let ch = chan<int>();
-    go {{
+    spawn {{
         let text = read_file("{d}");
         println(text);
         ch <- 1
@@ -161,12 +161,12 @@ fn blocking_fifo_rendezvous_no_deadlock() {
         r#"
 fn main() -> int {{
     let done = chan<int>(2);
-    go {{
+    spawn {{
         let text = read_file("{f}");
         println(text);
         done <- 1
     }}
-    go {{
+    spawn {{
         write_file("{f}", "through-the-fifo");
         println("wrote");
         done <- 1

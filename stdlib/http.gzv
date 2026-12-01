@@ -1,7 +1,7 @@
 //! `gzv.std/http` — HTTP/1.1 framework (Enterprise Wave 2, Stage 2).
 //!
 //! Routing, middleware, and handlers on green threads over the Wave 1
-//! substrate (`gzv.std/net` poller waits + `go`/channels); HTTP/1.1
+//! substrate (`gzv.std/net` poller waits + `spawn`/channels); HTTP/1.1
 //! only (keep-alive, Content-Length, chunked request/response bodies).
 //! The client runs over the same substrate, upgrading to TLS through
 //! `gzv.std/tls` for `https://`. HTTP/2, WebSockets, raw sockets, and
@@ -1544,7 +1544,7 @@ fn http_conn_tls(conn: int, router: HttpRouter, opts: HttpServeOpts) -> int {
 /// `Err` (listener closed) stops the loop; anything else serves.
 fn http_accept_one(listener: int, router: HttpRouter, opts: HttpServeOpts) -> Result<string, string> {
     let conn = net_accept(listener)?;
-    go {
+    spawn {
         http_conn_plain(conn, router, opts);
     }
     return Ok("ok");
@@ -1570,7 +1570,7 @@ fn http_accept_one_tls(listener: int, router: HttpRouter, opts: HttpServeOpts, c
     let t = tls_server_accept(conn, cert_pem, key_pem);
     let up: Result<int, string> = Ok(conn);
     if t == up {
-        go {
+        spawn {
             http_conn_tls(conn, router, opts);
         }
         return Ok("ok");
@@ -1604,7 +1604,7 @@ pub fn http_serve(port: int, router: HttpRouter, opts: HttpServeOpts) -> Result<
         let sn = http_text_to_bytes(opts.server_name)?;
     }
     let listener = net_tcp_listen(port)?;
-    go {
+    spawn {
         http_accept_loop(listener, router, opts);
     }
     return Ok(listener);
@@ -1637,7 +1637,7 @@ pub fn http_serve_tls(port: int, router: HttpRouter, opts: HttpServeOpts, cert_p
         return Err("http: cert_pem and key_pem must be non-empty");
     }
     let listener = net_tcp_listen(port)?;
-    go {
+    spawn {
         http_accept_loop_tls(listener, router, opts, cert_pem, key_pem);
     }
     return Ok(listener);

@@ -1,6 +1,6 @@
 fn main() -> int {
     let ch = chan<int>();
-    go {
+    spawn {
         let v = <-ch;
         ch <- v + 1
     }

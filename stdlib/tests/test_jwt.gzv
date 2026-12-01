@@ -1,6 +1,6 @@
 // stdlib jwt tests: run with `toto test` from stdlib/.
 //
-// Sequential (no `go`): covers the interpreter arms and the
+// Sequential (no `spawn`): covers the interpreter arms and the
 // pure-Toto codec. The HS256 case pins RFC 7515 Appendix A.1
 // byte-for-byte (independent reference vector); ES256 covers
 // sign/verify round-trips plus the four loud rejections

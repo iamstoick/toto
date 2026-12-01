@@ -7,8 +7,8 @@
 # drift apart. Paths are workspace-relative.
 #
 # E0501 on a dead send after an early return; the dead send is the
-# fixture's purpose (early-return-in-go-block test).
-tests/corpus/concurrent/conc08_go_early_return.gzv
+# fixture's purpose (early-return-in-spawn-block test).
+tests/corpus/concurrent/conc08_spawn_early_return.gzv
 # E0502 on a receive-and-discard drain binding.
 tests/corpus/concurrent/conc18_fneq.gzv
 # E0502 on receive-and-hold scaffolding.

@@ -107,9 +107,9 @@ pub type NativeEntry = fn(&Yielder<ToTask, ToSched>, u64, TaskId, ScopeId) -> Ta
 pub enum Initial {
     /// `main` by function index (no arguments; the checker guarantees it).
     Main(usize),
-    /// A `go` body with its capture values (blocks precomputed at
+    /// A `spawn` body with its capture values (blocks precomputed at
     /// spawn so frames never clone the graph).
-    GoBody {
+    SpawnBody {
         body: Arc<toto_compiler::mir::MirBody>,
         blocks: Arc<[MBlock]>,
         captures: Vec<RtVal>,
@@ -175,7 +175,7 @@ impl<'a> Executor<'a> {
                     None,
                 );
             }
-            Initial::GoBody {
+            Initial::SpawnBody {
                 body,
                 blocks,
                 captures,
@@ -238,7 +238,7 @@ impl<'a> Executor<'a> {
         return_dst: Option<usize>,
     ) {
         // Function entry (Wave 8): every frame funnels through
-        // here — `main`, direct calls, closures, and `go` bodies
+        // here — `main`, direct calls, closures, and `spawn` bodies
         // (whose synthetic names never match an inventory entry
         // and are harmlessly dropped by the renderer).
         self.cover_fn(&name);

@@ -1,6 +1,6 @@
 // stdlib saml tests: run with `toto test` from stdlib/.
 //
-// Sequential (no `go`): structural parse + validation on
+// Sequential (no `spawn`): structural parse + validation on
 // fixtures, signed-refusal, and every loud error. Fixtures
 // are unsigned (full validation) or carry placeholder
 // signatures (refused) — NO keys are committed anywhere.

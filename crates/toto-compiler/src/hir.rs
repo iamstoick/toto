@@ -196,9 +196,9 @@ pub enum HStmtKind {
     },
     /// `go <block>`: spawn a child task. Completion is observed through
     /// scopes and channels; the statement yields `unit`.
-    Go {
+    Spawn {
         body: Box<HBlock>,
-        /// Names bound outside the `go` body that it uses (immutable only;
+        /// Names bound outside the `spawn` body that it uses (immutable only;
         /// `mut` captures are rejected by the checker).
         captured: Vec<(String, Ty)>,
     },
@@ -346,7 +346,7 @@ pub struct CheckedProgram {
     /// interpreter and the runtime executor resolve `CallForeign`
     /// through this table; MIR carries no bodies for them.
     pub externs: HashMap<String, HExternFn>,
-    /// True when the program uses concurrency (`go`, channels, `select`).
+    /// True when the program uses concurrency (`spawn`, channels, `select`).
     /// The CLI routes such programs to the runtime executor; sequential
     /// programs keep running on the tree-walking interpreter.
     pub uses_concurrency: bool,

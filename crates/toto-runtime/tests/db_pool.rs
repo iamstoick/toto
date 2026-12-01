@@ -57,10 +57,10 @@ fn run() -> Result<string, string> {
     db_exec(dsn, "SELECT 1", [])?;
     db_pool_config(dsn, 1, 200)?;
     let out = chan<Result<Array<Array<DbVal>>, string>>(2);
-    go {
+    spawn {
         slow(dsn, out);
     }
-    go {
+    spawn {
         slow(dsn, out);
     }
     let cell = DbVal { kind: 1, i: 20000000, f: 0.0, s: "" };
@@ -120,7 +120,7 @@ fn main() -> int {
     let yes: Result<bool, string> = Ok(true);
     let dsn = "DBPATH";
     let h = chan<int>(1);
-    go {
+    spawn {
         waiter(dsn, h);
     }
     let handle: int = <-h;
@@ -156,16 +156,16 @@ fn run() -> Result<string, string> {
     db_exec(dsn, "CREATE TABLE hammer (v INTEGER)", [])?;
     db_pool_config(dsn, 4, 5000)?;
     let done = chan<Result<int, string>>(4);
-    go {
+    spawn {
         worker(dsn, 0, done);
     }
-    go {
+    spawn {
         worker(dsn, 1000, done);
     }
-    go {
+    spawn {
         worker(dsn, 2000, done);
     }
-    go {
+    spawn {
         worker(dsn, 3000, done);
     }
     let mut ok: int = 0;

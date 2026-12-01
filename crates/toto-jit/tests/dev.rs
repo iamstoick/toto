@@ -443,7 +443,7 @@ fn rebuild_cancels_parked_generation() {
     let mut driver = mock_driver();
     let v1 = "fn main() -> int {\n\
         \x20   let ch = chan<int>();\n\
-        \x20   go {\n\
+        \x20   spawn {\n\
         \x20       println(\"parked\");\n\
         \x20       let v = <-ch;\n\
         \x20       println(v);\n\
@@ -497,12 +497,12 @@ fn rebuild_cancels_parked_generation() {
 const PARKED_SRC: &str = "fn main() -> int {\n\
     \x20   let ch = chan<int>();\n\
     \x20   let gate = chan<int>();\n\
-    \x20   go {\n\
+    \x20   spawn {\n\
     \x20       println(\"parked\");\n\
     \x20       let v = <-ch;\n\
     \x20       println(v);\n\
     \x20   }\n\
-    \x20   go {\n\
+    \x20   spawn {\n\
     \x20       gate <- 1;\n\
     \x20   }\n\
     \x20   let g = <-gate;\n\

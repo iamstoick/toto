@@ -83,7 +83,7 @@ fn ws_echo_server_inner(listener: int) -> Result<string, string> {
 fn run_echo() -> Result<string, string> {
     let done = chan<Result<string, string>>(1);
     let listener = net_tcp_listen(48621)?;
-    go {
+    spawn {
         ws_echo_server(listener, done);
     }
     let cr = ws_echo_client_inner(48621)?;
@@ -128,7 +128,7 @@ fn ws_masked_server_inner(listener: int) -> Result<string, string> {
 fn run_masked_rejected() -> Result<string, string> {
     let done = chan<Result<string, string>>(1);
     let listener = net_tcp_listen(48622)?;
-    go {
+    spawn {
         ws_masked_server(listener, done);
     }
     let sock = ws_connect("127.0.0.1", 48622, "/chat")?;

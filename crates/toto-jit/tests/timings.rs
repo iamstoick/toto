@@ -26,7 +26,7 @@ const FIXED_PER_FN_MICROS: u64 = 8_000;
 const PER_MIR_INSTR_MICROS: u64 = 2_200;
 
 /// Total MIR instructions in a program, including nested closure and
-/// `go` bodies (each compiles to its own function, so each counts
+/// `spawn` bodies (each compiles to its own function, so each counts
 /// toward the program's compile cost).
 fn mir_size(prog: &mir::MProgram) -> usize {
     fn blocks_size(blocks: &[mir::MBlock]) -> usize {

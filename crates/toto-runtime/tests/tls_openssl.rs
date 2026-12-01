@@ -7,7 +7,7 @@
 //! Same fixtures, mechanics, and no-pinned-wording rule as the
 //! interpreter-side suite (`toto-compiler/tests/tls_interop.rs`;
 //! see its header for the stdin/pipe/readiness rationale). These
-//! programs are sequential (no `go`) yet still exercise the pool:
+//! programs are sequential (no `spawn`) yet still exercise the pool:
 //! every TLS step parks the task on the dedicated blocking pool,
 //! never inline on a worker, never on the poller.
 

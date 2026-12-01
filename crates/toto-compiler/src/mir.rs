@@ -787,7 +787,7 @@ impl<'a> FnBuilder<'a> {
             } => {
                 self.lower_for(name, iter, body, ret, stmt.span);
             }
-            HStmtKind::Go { body, captured } => self.lower_go(body, captured, stmt.span),
+            HStmtKind::Spawn { body, captured } => self.lower_spawn(body, captured, stmt.span),
             HStmtKind::Select { cases, default } => {
                 self.lower_select(cases, default.as_deref(), ret, stmt.span)
             }
@@ -798,7 +798,7 @@ impl<'a> FnBuilder<'a> {
     /// §5.7/§13.2), the body runs as a parameterless unit body on the
     /// spawned task. A tail expression runs for effects and is discarded;
     /// `return` inside exits the task.
-    fn lower_go(&mut self, body: &HBlock, captured: &[(String, Ty)], span: Span) {
+    fn lower_spawn(&mut self, body: &HBlock, captured: &[(String, Ty)], span: Span) {
         let mut srcs = Vec::with_capacity(captured.len());
         for (name, _) in captured {
             srcs.push(self.resolve(name));

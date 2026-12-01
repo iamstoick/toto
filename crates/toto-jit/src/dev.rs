@@ -1795,9 +1795,9 @@ mod preserve_proofs {
     #[test]
     fn channel_state_moves_whole_e2e() {
         let mut drv = test_driver();
-        let gen1 = "state {\n    ch: chan<int>;\n    count: int = 0;\n}\nfn main() -> int {\n    go {\n        ch <- 1;\n    }\n    count = <-ch;\n    println(count);\n    return 0;\n}\n";
-        let gen2 = "state {\n    ch: chan<int>;\n    count: int = 0;\n}\nfn main() -> int {\n    go {\n        ch <- 2;\n    }\n    count = <-ch;\n    println(count);\n    return 0;\n}\n";
-        let gen3 = "state {\n    ch: chan<int>;\n    count: int = 0;\n}\nfn main() -> int {\n    go {\n        ch <- 3;\n    }\n    count = <-ch;\n    println(count + 0);\n    return 0;\n}\n";
+        let gen1 = "state {\n    ch: chan<int>;\n    count: int = 0;\n}\nfn main() -> int {\n    spawn {\n        ch <- 1;\n    }\n    count = <-ch;\n    println(count);\n    return 0;\n}\n";
+        let gen2 = "state {\n    ch: chan<int>;\n    count: int = 0;\n}\nfn main() -> int {\n    spawn {\n        ch <- 2;\n    }\n    count = <-ch;\n    println(count);\n    return 0;\n}\n";
+        let gen3 = "state {\n    ch: chan<int>;\n    count: int = 0;\n}\nfn main() -> int {\n    spawn {\n        ch <- 3;\n    }\n    count = <-ch;\n    println(count + 0);\n    return 0;\n}\n";
         spawn_first(&mut drv, gen1, "gen1 chan");
         let (ended, _) = rebuilt(&mut drv, gen2, &[], "gen2 chan");
         assert_eq!(ended_stdout(&ended, "gen1"), b"1\n");

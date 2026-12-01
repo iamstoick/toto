@@ -16,7 +16,7 @@ const WORKLOAD: &str = r#"fn burn(n: int) -> int {
 
 fn main() -> int {
     let done = chan<int>(1);
-    go {
+    spawn {
         done <- burn(12000000);
     }
     let v = <-done;
@@ -60,7 +60,7 @@ fn sigusr2_dumps_live_threads_without_stopping() {
     assert!(child.try_wait().expect("poll").is_none(), "survived signal");
     let text = std::fs::read_to_string(&out).expect("mid-run thread dump");
     assert!(text.starts_with("threaddump v1\n"), "dump header");
-    assert!(text.contains("task 1 go-1"), "burner task present");
+    assert!(text.contains("task 1 spawn-1"), "burner task present");
     assert!(
         text.contains("blocked") || text.contains("running"),
         "states"

@@ -1085,7 +1085,7 @@ fn resolve_stmt(
             scopes.pop();
             r
         }
-        StmtKind::Go { body } => resolve_block(program, body, off, scopes, cx),
+        StmtKind::Spawn { body } => resolve_block(program, body, off, scopes, cx),
         StmtKind::Select { cases, default } => {
             for case in cases {
                 match case {
@@ -1521,7 +1521,7 @@ fn hstmt_type_at(stmt: &toto_compiler::hir::HStmt, off: usize) -> Option<Ty> {
         HStmtKind::For { iter, body, .. } => {
             hexpr_type_at(iter, off).or_else(|| hir_type_at(body, off))
         }
-        HStmtKind::Go { body, .. } => hir_type_at(body, off),
+        HStmtKind::Spawn { body, .. } => hir_type_at(body, off),
         HStmtKind::Select { cases, default } => {
             for case in cases {
                 let found = match case {
@@ -1955,7 +1955,7 @@ impl RefWalk {
                 }
                 self.scopes.pop();
             }
-            toto_compiler::ast::StmtKind::Go { body } => self.collect_block(body),
+            toto_compiler::ast::StmtKind::Spawn { body } => self.collect_block(body),
             toto_compiler::ast::StmtKind::Select { cases, default } => {
                 for case in cases {
                     match case {
@@ -2784,7 +2784,7 @@ fn find_decl_struct(program: &toto_compiler::ast::Program, decl: &Span) -> Optio
                 }
                 toto_compiler::ast::StmtKind::For { body, .. }
                 | toto_compiler::ast::StmtKind::While { body, .. }
-                | toto_compiler::ast::StmtKind::Go { body } => {
+                | toto_compiler::ast::StmtKind::Spawn { body } => {
                     if let Some(found) = in_block(body, decl) {
                         return Some(found);
                     }
@@ -2977,7 +2977,7 @@ fn collect_visible_block(
                     collect_visible_block(body, off, out);
                 }
             }
-            toto_compiler::ast::StmtKind::Go { body } => {
+            toto_compiler::ast::StmtKind::Spawn { body } => {
                 if span_contains(&body.span, off) {
                     collect_visible_block(body, off, out);
                 }

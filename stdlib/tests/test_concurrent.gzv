@@ -28,10 +28,10 @@ fn consume(c: chan<string>, out: chan<int>) -> unit {
 fn main() -> int {
     let c = chan<string>(2);
     let out = chan<int>(1);
-    go {
+    spawn {
         produce(c);
     }
-    go {
+    spawn {
         consume(c, out);
     }
     let total: int = <-out;

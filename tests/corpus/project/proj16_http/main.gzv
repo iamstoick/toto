@@ -486,7 +486,7 @@ fn trunc_responder_inner(listener: int, done: chan<string>) -> Result<string, st
 fn phase_trunc() -> Result<string, string> {
     let done = chan<string>(1);
     let l2 = net_tcp_listen(48518)?;
-    go {
+    spawn {
         trunc_responder(l2, done);
     }
     let copts = HttpClientOpts { max_body: 65536, redirects: 0, host_allow: [] };

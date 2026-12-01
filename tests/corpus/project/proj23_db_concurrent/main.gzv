@@ -21,16 +21,16 @@ fn run_db() -> Result<string, string> {
     db_exec(dsn, "CREATE TABLE hammer (v INTEGER)", [])?;
     db_pool_config(dsn, 2, 5000)?;
     let done = chan<Result<int, string>>(4);
-    go {
+    spawn {
         worker(dsn, 0, done);
     }
-    go {
+    spawn {
         worker(dsn, 1000, done);
     }
-    go {
+    spawn {
         worker(dsn, 2000, done);
     }
-    go {
+    spawn {
         worker(dsn, 3000, done);
     }
     let mut ok: int = 0;

@@ -5,7 +5,7 @@ fn worker(id: int, out: chan<string>) -> int {
 
 fn main() -> int {
     let ch = chan<int>();
-    go {
+    spawn {
         let v = <-ch;
         ch <- v + 1
     }
@@ -13,10 +13,10 @@ fn main() -> int {
     println(<-ch);
     let r0 = chan<string>();
     let r1 = chan<string>();
-    go {
+    spawn {
         worker(0, r0);
     }
-    go {
+    spawn {
         worker(1, r1);
     }
     println(<-r0);

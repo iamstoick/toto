@@ -102,7 +102,7 @@ fn t_cancel_handle() -> Result<bool, string> {
 fn t_inherit() -> Result<bool, string> {
     ctx_set_current(ctx_with_value(ctx_background(), "trace_id", "req-inherit"))?;
     let ch = chan<string>(1);
-    go {
+    spawn {
         ch <- ctx_get_or(ctx_current(), "trace_id", "EMPTY");
     }
     let got: string = <-ch;
@@ -113,17 +113,17 @@ fn t_inherit() -> Result<bool, string> {
 
 fn t_detach() -> Result<bool, string> {
     ctx_set_current(ctx_with_value(ctx_background(), "trace_id", "req-detach"))?;
-    // Explicit opt-out: the next `go` starts empty, and the flag is
+    // Explicit opt-out: the next `spawn` starts empty, and the flag is
     // one-shot (the following spawn inherits again).
     ctx_detach_next();
     let ch = chan<string>(1);
-    go {
+    spawn {
         ch <- ctx_get_or(ctx_current(), "trace_id", "EMPTY");
     }
     let got: string = <-ch;
     check(got == "EMPTY", "detached starts empty")?;
     let ch2 = chan<string>(1);
-    go {
+    spawn {
         ch2 <- ctx_get_or(ctx_current(), "trace_id", "EMPTY");
     }
     let got2: string = <-ch2;

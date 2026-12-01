@@ -57,7 +57,7 @@ pub enum ToSched {
         span: Span,
         scope: ScopeId,
     },
-    /// Native `go` body (Phase 4 JIT): spawn a task running compiled
+    /// Native `spawn` body (Phase 4 JIT): spawn a task running compiled
     /// code. Mirrors `Spawn` but carries a native entry + context
     /// instead of MIR.
     SpawnNative {
@@ -468,7 +468,7 @@ struct Scope {
     failed: Option<Failure>,
 }
 
-/// Scope tree (spec §13.2/§13.4): each `go` runs in a child scope of the
+/// Scope tree (spec §13.2/§13.4): each `spawn` runs in a child scope of the
 /// spawner's scope. A task panic fails its scope (first-panic-wins);
 /// parked tasks in the failed subtree are released with cancellation;
 /// running tasks fail fast at their next park op; completion propagates
@@ -1462,7 +1462,7 @@ impl Scheduler {
         let code = Arc::clone(&self.code);
         let shared = Arc::clone(&self.shared);
         // `Initial` owns everything it needs: `Main` is an index and
-        // `GoBody` owns its `Arc<MirBody>` plus capture values, so the
+        // `SpawnBody` owns its `Arc<MirBody>` plus capture values, so the
         // coroutine body is `'static` as corosensei requires. `id` is
         // filled in after the slot exists; the executor learns it from
         // the move closure's copy — see below.
@@ -2866,9 +2866,9 @@ impl Scheduler {
                 let n = self.shared.sched.lock().expect("sched lock").tasks_spawned;
                 let child_task = self.spawn_task(
                     worker,
-                    format!("go-{n}"),
+                    format!("spawn-{n}"),
                     child,
-                    Initial::GoBody {
+                    Initial::SpawnBody {
                         body,
                         blocks,
                         captures,
@@ -2911,7 +2911,7 @@ impl Scheduler {
                 let n = self.shared.sched.lock().expect("sched lock").tasks_spawned;
                 let child_task = self.spawn_task(
                     worker,
-                    format!("go-{n}"),
+                    format!("spawn-{n}"),
                     child,
                     Initial::Native { entry, ctx },
                     span,

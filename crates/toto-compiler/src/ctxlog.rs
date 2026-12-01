@@ -47,7 +47,7 @@ pub fn monotonic_ms() -> i64 {
 
 /// One task's context slot: ordered pairs plus an optional absolute
 /// deadline (`None` = no deadline). `detach_once` serves the next
-/// `go` only, then clears: opting out is explicit and one-shot.
+/// `spawn` only, then clears: opting out is explicit and one-shot.
 #[derive(Clone, Debug, Default)]
 pub struct CtxSlot {
     pub pairs: Vec<(String, String)>,

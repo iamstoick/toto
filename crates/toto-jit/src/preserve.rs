@@ -652,8 +652,8 @@ fn exec_stmt(ev: &mut Ev<'_>, stmt: &toto_compiler::hir::HStmt) -> Result<Flow, 
         }
         // Unreachable in checked programs (E0325 bans all three in
         // migrate bodies): loud refusal, never silent.
-        HStmtKind::Go { .. } => Err(EvalFail::refuse(
-            "internal: `go` in migrate (unreachable: E0325 bans it)",
+        HStmtKind::Spawn { .. } => Err(EvalFail::refuse(
+            "internal: `spawn` in migrate (unreachable: E0325 bans it)",
         )),
         HStmtKind::Select { .. } => Err(EvalFail::refuse(
             "internal: `select` in migrate (unreachable: E0325 bans it)",

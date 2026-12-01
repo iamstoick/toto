@@ -115,28 +115,28 @@ fn phase_a(dsn: string) -> Result<string, string> {
     // No reconfig here by design (see run()): the pool is
     // already max 1 / timeout 300 from startup.
     let out = chan<string>(8);
-    go {
+    spawn {
         slow_worker(dsn, out);
     }
-    go {
+    spawn {
         slow_worker(dsn, out);
     }
-    go {
+    spawn {
         slow_worker(dsn, out);
     }
-    go {
+    spawn {
         slow_worker(dsn, out);
     }
-    go {
+    spawn {
         slow_worker(dsn, out);
     }
-    go {
+    spawn {
         slow_worker(dsn, out);
     }
-    go {
+    spawn {
         slow_worker(dsn, out);
     }
-    go {
+    spawn {
         slow_worker(dsn, out);
     }
     let mut ok: int = 0;
@@ -239,7 +239,7 @@ fn sort_ints(xs: Array<int>) -> Array<int> {
 }
 
 // Worker w of `workers` gets an even share plus one of the
-// remainder while it lasts (pure: no `mut`, so `go` blocks
+// remainder while it lasts (pure: no `mut`, so `spawn` blocks
 // may capture the result).
 fn phase_c_share(reqs: int, workers: int, w: int) -> int {
     let share = reqs / workers;
@@ -269,7 +269,7 @@ fn phase_c(base: string, ca: string, copts: HttpClientOpts, tok: string, user: s
     let mut w: int = 0;
     while w < workers {
         let n = phase_c_share(reqs, workers, w);
-        go {
+        spawn {
             phase_c_worker(base, ca, copts, hs, user, wa, n, out);
         }
         w = w + 1;

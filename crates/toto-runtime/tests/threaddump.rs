@@ -14,11 +14,11 @@ use toto_runtime::{RuntimeConfig, run_checked};
 const WEDGE: &str = r#"fn main() -> int {
     let a = chan<int>(0);
     let b = chan<int>(0);
-    go {
+    spawn {
         let x = <-a;
         b <- x;
     }
-    go {
+    spawn {
         let y = <-b;
         a <- y;
     }
@@ -81,12 +81,12 @@ fn e0216_wedge_auto_dumps_every_task() {
     // Both wedged tasks, named, with their chan waits.
     assert!(
         ls.iter()
-            .any(|l| l.starts_with("task 1 go-1 blocked chan0 recv")),
+            .any(|l| l.starts_with("task 1 spawn-1 blocked chan0 recv")),
         "task 1: {ls:?}"
     );
     assert!(
         ls.iter()
-            .any(|l| l.starts_with("task 2 go-2 blocked chan1 recv")),
+            .any(|l| l.starts_with("task 2 spawn-2 blocked chan1 recv")),
         "task 2: {ls:?}"
     );
     // Channels name their waiters (the post-mortem payload).

@@ -31,7 +31,7 @@ fn main() -> int {
     }
     let ch = chan<int>(1);
     let block = chan<int>(1);
-    go {
+    spawn {
         let c = ctx_with_cancel();
         ch <- c.handle;
         let v: int = <-block;

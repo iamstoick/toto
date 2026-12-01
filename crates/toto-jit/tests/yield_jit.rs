@@ -12,7 +12,7 @@ use toto_runtime::RuntimeConfig;
 const SRC: &str = r#"fn main() -> int {
     let c = chan<int>();
     let arr = [10, 20, 30];
-    go {
+    spawn {
         let v = <-c;
         println(v);
     }

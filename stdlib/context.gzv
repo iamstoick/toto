@@ -7,11 +7,11 @@
 //! modified. No new builtin, no type-system change — plain structs,
 //! arrays, and ints over the frozen surface.
 //!
-//! Flow through `go` blocks: SPAWN INHERITANCE. A child task starts
+//! Flow through `spawn` blocks: SPAWN INHERITANCE. A child task starts
 //! with its parent's slot (a runtime task-slot copy at spawn —
 //! recorded in the wave report). The task tree IS the request tree,
 //! so tracing values cannot be silently dropped. Opting out is
-//! explicit: `ctx_detach_next()` arms the next `go` only
+//! explicit: `ctx_detach_next()` arms the next `spawn` only
 //! (`go_detached(f)` wraps the pattern), and the flag is one-shot.
 //!
 //! Flow through channels: NOT implicit. A message received under
@@ -237,7 +237,7 @@ pub fn ctx_cancel_scope(c: CtxCancel) -> Result<int, string> {
     return ctx_cancel(c.handle);
 }
 
-/// Arm the NEXT `go` from this task to start detached (empty slot).
+/// Arm the NEXT `spawn` from this task to start detached (empty slot).
 /// One-shot: the flag consumes at the next spawn either way.
 pub fn ctx_detach_next() -> int {
     return toto_rt_ctx_detach_next();
@@ -249,7 +249,7 @@ pub fn ctx_detach_next() -> int {
 /// context slot does not.
 pub fn go_detached(f: fn() -> unit) -> unit {
     ctx_detach_next();
-    go {
+    spawn {
         f();
     }
 }

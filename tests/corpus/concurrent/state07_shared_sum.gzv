@@ -5,7 +5,7 @@ state {
 }
 
 fn main() -> int {
-    go {
+    spawn {
         let v = <-c1;
         total = total + v;
         c2 <- total

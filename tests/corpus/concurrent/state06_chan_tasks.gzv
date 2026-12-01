@@ -3,7 +3,7 @@ state {
 }
 
 fn main() -> int {
-    go {
+    spawn {
         let v = <-ch;
         ch <- v + 1
     }

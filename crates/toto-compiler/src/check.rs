@@ -37,7 +37,7 @@ pub struct Checker {
     scopes: Vec<HashMap<String, Binding>>,
     depth: u32,
     errors: Vec<(Option<String>, Diag)>,
-    /// Creation depths of enclosing `go` bodies (spec §13.2). Any use of
+    /// Creation depths of enclosing `spawn` bodies (spec §13.2). Any use of
     /// an outer `mut` binding at or outside the innermost depth is E0314.
     go_stack: Vec<u32>,
     /// Set when the program uses concurrency; copied to CheckedProgram
@@ -745,10 +745,10 @@ fn captured_vars(body: &HBlock, creation_depth: u32) -> Vec<(String, Ty)> {
                         self.walk_expr(iter);
                         self.walk_block(body);
                     }
-                    // A nested `go` body shares the outer creation site:
+                    // A nested `spawn` body shares the outer creation site:
                     // names it uses that are bound outside flow through
                     // the outer capture list, like nested closures.
-                    HStmtKind::Go { body, .. } => self.walk_block(body),
+                    HStmtKind::Spawn { body, .. } => self.walk_block(body),
                     HStmtKind::Select { cases, default } => {
                         for case in cases {
                             match case {
@@ -1261,7 +1261,7 @@ pub fn migrate_param_reads(body: &HBlock, param: &str) -> (HashSet<String>, bool
                     collect(iter, param, read);
                     collect_block(body, param, read);
                 }
-                HStmtKind::Go { body, .. } => collect_block(body, param, read),
+                HStmtKind::Spawn { body, .. } => collect_block(body, param, read),
                 HStmtKind::Select { cases, default } => {
                     for case in cases {
                         match case {
@@ -1474,7 +1474,7 @@ impl Checker {
                 HStmtKind::For { iter, body, .. } => {
                     banned_expr(c, iter, target, what) && banned(c, body, target, what)
                 }
-                HStmtKind::Go { .. } => {
+                HStmtKind::Spawn { .. } => {
                     *what = Some((
                         format!("migrate `{target}` cannot spawn tasks"),
                         stmt.span,
@@ -1750,7 +1750,7 @@ impl Checker {
                     HStmtKind::For { iter, body, .. } => {
                         walk(c, iter, binding, what) && walk_block(c, body, binding, what)
                     }
-                    HStmtKind::Go { .. } => {
+                    HStmtKind::Spawn { .. } => {
                         *what = Some((
                             format!("state initializer for `{binding}` cannot spawn tasks"),
                             stmt.span,
@@ -1885,11 +1885,11 @@ impl Checker {
                     body: Box::new(self.check_block(body, ret)?),
                 }
             }
-            StmtKind::Go { body } => {
+            StmtKind::Spawn { body } => {
                 self.uses_concurrency = true;
                 let creation_depth = self.depth;
                 self.go_stack.push(creation_depth);
-                // A `go` body is its own task (spec §13.2: a statement
+                // A `spawn` body is its own task (spec §13.2: a statement
                 // yielding `unit`). `return` inside exits the task and
                 // `?` must target the task's own `unit` return — which
                 // the `Question` arm always rejects with E0308 — so the
@@ -1900,7 +1900,7 @@ impl Checker {
                 self.go_stack.pop();
                 let hbody = hbody?;
                 let captured = captured_vars(&hbody, creation_depth);
-                HStmtKind::Go {
+                HStmtKind::Spawn {
                     body: Box::new(hbody),
                     captured,
                 }
@@ -2107,13 +2107,13 @@ impl Checker {
             ExprKind::Var(name) => {
                 let (ty, varref) = self.resolve_use(name, span)?;
                 if let VarRef::Local { mutable, depth, .. } = &varref {
-                    // D3 (spec §13.1/§13.2): a `go` body may not use an
+                    // D3 (spec §13.1/§13.2): a `spawn` body may not use an
                     // outer `mut` binding — no capture by reference.
                     if *mutable && self.go_stack.last().is_some_and(|g| depth <= g) {
                         self.error(
                             "E0314",
                             format!(
-                                "`go` blocks cannot capture `mut` binding `{name}` by reference"
+                                "`spawn` blocks cannot capture `mut` binding `{name}` by reference"
                             ),
                             span,
                             Some(

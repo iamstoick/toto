@@ -1,6 +1,6 @@
 fn main() -> int {
     let mut x = 1;
-    go {
+    spawn {
         println(x)
     }
     x = 2;
