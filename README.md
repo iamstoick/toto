@@ -122,6 +122,26 @@ as `gzv.std/<name>.gzv`:
 - **System** — `io`, `fs`, `ffi`, `ffi_thread`, `crypto`,
   `migrate`, `smoke`.
 
+### Performance
+
+Two CPU-bound workloads, identical algorithms in each language,
+best of 3 runs on one Apple-silicon machine:
+
+| Workload | Rust | Go | Node.js | Python | Toto |
+| -------- | ---- | -- | ------- | ------ | ---- |
+| fib(35), recursive | 0.028s | 0.031s | 0.126s | 0.626s | 101.5s |
+| sum 0..50M, loop | 0.003s | 0.018s | 0.330s | 2.9s | 64.1s |
+
+Read the ratio, not the absolutes: Rust and Go tie at the
+top, Node.js trails by ~5–110×, Python by ~20–1000×, and
+Toto's interpreter trails Python by another ~20–160×.
+The caveat matters — Toto ran here as a debug
+tree-walking interpreter (`toto run`), while Rust and Go
+ran as optimized native binaries. Toto's performance
+story is the Cranelift JIT and AOT paths, not the
+interpreter; treat this table as the baseline they have
+to beat.
+
 ---
 
 ## Part 2 — Contributing to Toto
