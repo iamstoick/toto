@@ -6,10 +6,7 @@ errors with `?`, a frozen standard library, and one toolchain
 (`toto run/test/build/lint/coverage/doc/lsp`) from source to
 self-contained distribution. Programs are `.gzv` files.
 
-Status: the v2.5 roadmap is fully shipped on `main` — Enterprise
-Waves 0–5 and language Waves 6–11, every gate green in CI. The
-only things ever left out were declined or blocked by design
-(see [open proposals](#where-things-are-decided)).
+Status: shipped on `main`, every gate green in CI.
 
 ---
 
@@ -159,7 +156,7 @@ to beat.
 - `tests/corpus/` — golden transcript suite: every `.gzv`
   pins stdout/stderr/exit code.
 - `apps/wordfreq/` — sample service. `bench/` — benchmarks.
-- `docs/` — decisions (`decisions/`, D1–D8), phase reports
+- `docs/` — decisions (`decisions/`, D1–D8), history
   (`phases/`), policies. `spikes/` — throwaway prototypes.
 
 ### The gate (run before pushing)
@@ -196,9 +193,9 @@ run alongside; Windows is informational only.
   after editing it, or `toto lint` will check the stale copy.
 - **No new registries or runtimes by accident.** The
   package index is deliberately a curated file plus git
-  tags (Waves 7/9); proposals live in `docs/phases/`
+  tags; proposals live in `docs/phases/`
   before code does.
-- **Docs carry their proof.** Phase reports record the CI
+- **Docs carry their proof.** Records cite the CI
   run id against its head commit hash, never against
   "HEAD", including failures met on the way.
 
@@ -206,17 +203,7 @@ run alongside; Windows is informational only.
 
 - API and behavior decisions: [docs/decisions/](docs/decisions/)
   (D1–D8, ratified).
-- Shipped work: [docs/phases/](docs/phases/) — Enterprise
-  Waves 0–5 (foundations, networking, services, data,
-  operations, tooling) and language Waves 6–11 (bytes,
-  registry index, concurrent coverage, release, `ws://`,
-  `wss://`).
-- Open proposals, explicitly unscheduled:
-  [raw sockets](docs/phases/group-c-raw-sockets-proposal.md)
-  (packet capture needs a capability/privilege story plus
-  deferred FFI work). The
-  [WebSocket proposal](docs/phases/group-c-websocket-proposal.md)
-  is done — it became Waves 10–11.
+- Design history and phase reports: [docs/phases/](docs/phases/).
 
 ---
 
