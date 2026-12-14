@@ -33,6 +33,8 @@ fn pressure_config() -> RuntimeConfig {
         // Deterministic single-worker mode: exact goldens.
         workers: 1,
         blocking_pool_threads: 2,
+        // No coverage sink on pressure paths (Wave 8).
+        coverage: None,
     }
 }
 
@@ -91,8 +93,8 @@ fn concurrent_positives_exact_under_gc_pressure() {
         "conc05_moved_struct",
         "conc06_fanout",
         "conc07_zero_values",
-        "conc08_go_early_return",
-        "conc09_nested_go",
+        "conc08_spawn_early_return",
+        "conc09_nested_spawn",
         "conc10_select_send",
         "conc11_chan_of_chan",
         "conc19_chan_eq",

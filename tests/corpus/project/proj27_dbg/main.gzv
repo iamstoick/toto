@@ -1,11 +1,11 @@
 fn main() -> int {
     let a = chan<int>(0);
     let b = chan<int>(0);
-    go {
+    spawn {
         let x = <-a;
         b <- x;
     }
-    go {
+    spawn {
         let y = <-b;
         a <- y;
     }

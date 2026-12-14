@@ -105,7 +105,7 @@ fn is_divcheck_for(instr: &MInstr, divisor: usize) -> bool {
 }
 
 /// Every nested code body in the program: `spawn` targets and closure
-/// bodies, recursively (bodies nest: a `go` body can spawn or close over
+/// bodies, recursively (bodies nest: a `spawn` body can spawn or close over
 /// further bodies).
 fn nested_bodies(prog: &MProgram) -> Vec<std::sync::Arc<toto_compiler::mir::MirBody>> {
     use std::sync::Arc;

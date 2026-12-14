@@ -1,0 +1,12 @@
+import "gzv.std/io.gzv";
+
+fn main() -> int {
+    write_file("hello_tmp.txt", "line one\nline two\n");
+    let text: string = read_file("hello_tmp.txt");
+    println(text);
+    write_lines("lines_tmp.txt", ["a", "b", "c"]);
+    let lines: Array<string> = read_lines("lines_tmp.txt");
+    print_lines(lines);
+    println(len(lines));
+    return 0;
+}

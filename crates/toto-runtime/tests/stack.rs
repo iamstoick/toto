@@ -8,7 +8,7 @@ use toto_runtime::{RuntimeConfig, run_checked};
 
 const PINGPONG: &str = "fn main() -> int {
     let ch = chan<int>(1);
-    go {
+    spawn {
         let v = <-ch;
         ch <- v + 1
     }

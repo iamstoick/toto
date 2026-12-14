@@ -7,12 +7,14 @@ pub mod ast;
 pub mod builtins;
 pub mod check;
 pub mod compress;
+pub mod coverage;
 #[cfg(unix)]
 pub mod cryptolib;
 pub mod ctxlog;
 #[cfg(unix)]
 pub mod dblib;
 pub mod diag;
+pub mod doc;
 pub mod ffi;
 pub mod fmt;
 pub mod hir;
@@ -20,6 +22,7 @@ pub mod interp;
 #[cfg(target_os = "linux")]
 pub mod ldaplib;
 pub mod lexer;
+pub mod lint;
 pub mod mir;
 pub mod mir_interp;
 #[cfg(unix)]
@@ -85,7 +88,7 @@ pub fn parse_and_check(src: &str) -> Result<(Program, CheckedProgram), Vec<Diag>
 /// Lex, parse, and interpret a source file. Never panics on user input:
 /// every failure surfaces as `Static` or `RuntimePanic`.
 ///
-/// Sequential programs only: concurrent programs (those using `go`,
+/// Sequential programs only: concurrent programs (those using `spawn`,
 /// channels, `select`, or `close`) are rejected by the routing tripwire
 /// (`E0215`) — run them through `toto run`, which routes to the runtime
 /// executor.
@@ -129,6 +132,31 @@ pub fn run_program(
         })
         .expect("failed to spawn interpreter thread")
         .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+/// Interpret with statement + branch coverage recorded. Same
+/// threading contract as `run_program`; coverage spans program
+/// execution (panics still yield partial hits).
+pub fn run_program_cov(
+    program: &Program,
+    externs: &HashMap<String, crate::hir::HExternFn>,
+) -> (MirOutcome, coverage::CovHits) {
+    let program = program.clone();
+    let externs = externs.clone();
+    std::thread::Builder::new()
+        .name("toto-interp-cov".to_string())
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let mut interp = Interp::new(&program, externs);
+            interp.cov = Some(coverage::CovHits::default());
+            let result = interp.run();
+            let cov = interp.cov.take().unwrap_or_default();
+            (result, interp.output, cov)
+        })
+        .expect("failed to spawn interpreter thread")
+        .join()
+        .map(|(result, output, cov)| ((result, output), cov))
         .unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
@@ -224,4 +252,14 @@ pub fn render_file_errors(diags: &[Diag], src: &str, filename: &str) -> String {
 /// Format static diagnostics (spec §9.1).
 pub fn render_errors(diags: &[Diag], src: &str, filename: &str) -> String {
     render_all(diags, src, filename, false)
+}
+
+/// Format lint findings as warnings: one `warning[E05xx]` block per
+/// finding, same spans and snippets as errors.
+pub fn render_warnings(diags: &[Diag], src: &str, filename: &str) -> String {
+    diags
+        .iter()
+        .map(|d| d.render_warning(src, filename))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

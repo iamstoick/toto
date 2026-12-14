@@ -48,6 +48,15 @@ pub enum TokenKind {
     Float(f64),
     Str(String),
     Ident(String),
+    /// Doc-comment text with the marker stripped: `outer` is true
+    /// for `///` (item doc, attaches to the following item) and
+    /// false for `//!` (module doc, valid at file top only). One
+    /// optional leading space stripped; trailing `\r` from CRLF
+    /// endings trimmed.
+    DocComment {
+        outer: bool,
+        text: String,
+    },
     True,
     False,
     Fn,
@@ -62,7 +71,7 @@ pub enum TokenKind {
     Break,
     Continue,
     Struct,
-    Go,
+    Spawn,
     Chan,
     Select,
     Defer,
@@ -137,6 +146,7 @@ impl TokenKind {
             TokenKind::Float(_) => "float",
             TokenKind::Str(_) => "string",
             TokenKind::Ident(_) => "identifier",
+            TokenKind::DocComment { .. } => "doc comment",
             TokenKind::True => "`true`",
             TokenKind::False => "`false`",
             TokenKind::Eof => "end of file",
@@ -158,7 +168,7 @@ impl TokenKind {
             TokenKind::Break => "`break`",
             TokenKind::Continue => "`continue`",
             TokenKind::Struct => "`struct`",
-            TokenKind::Go => "`go`",
+            TokenKind::Spawn => "`spawn`",
             TokenKind::Chan => "`chan`",
             TokenKind::Select => "`select`",
             TokenKind::Defer => "`defer`",
@@ -213,7 +223,7 @@ pub fn keyword(word: &str) -> Option<TokenKind> {
         "break" => TokenKind::Break,
         "continue" => TokenKind::Continue,
         "struct" => TokenKind::Struct,
-        "go" => TokenKind::Go,
+        "spawn" => TokenKind::Spawn,
         "chan" => TokenKind::Chan,
         "select" => TokenKind::Select,
         "defer" => TokenKind::Defer,

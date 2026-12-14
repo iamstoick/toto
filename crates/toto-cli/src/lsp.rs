@@ -13,7 +13,7 @@
 //! Verification is headless/protocol-only (no real editor run); the
 //! CLI test suite drives the binary over piped stdio.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 
 use toto_compiler::hir::Ty;
@@ -271,6 +271,10 @@ impl<'a> Parser<'a> {
 // Positions (Unicode-scalar columns; see module docs).
 // ---------------------------------------------------------------------------
 
+/// LSP positions: lines as-is, characters in UTF-16 code units
+/// (Stage 2; previously Unicode scalars). A `character` landing
+/// inside a surrogate pair resolves to the following boundary —
+/// clients must send code-point boundaries per the protocol.
 fn offset_to_position(text: &str, off: usize) -> (u64, u64) {
     let off = off.min(text.len());
     let mut line = 0u64;
@@ -283,7 +287,7 @@ fn offset_to_position(text: &str, off: usize) -> (u64, u64) {
             line += 1;
             col = 0;
         } else {
-            col += 1;
+            col += ch.len_utf16() as u64;
         }
     }
     (line, col)
@@ -293,14 +297,14 @@ fn position_to_offset(text: &str, line: u64, character: u64) -> usize {
     let mut cur_line = 0u64;
     let mut col = 0u64;
     for (i, ch) in text.char_indices() {
-        if cur_line == line && col == character {
+        if cur_line == line && col >= character {
             return i;
         }
         if ch == '\n' {
             cur_line += 1;
             col = 0;
         } else {
-            col += 1;
+            col += ch.len_utf16() as u64;
         }
     }
     text.len()
@@ -420,6 +424,16 @@ pub fn serve() -> std::process::ExitCode {
                 let caps = J::Obj(vec![
                     ("hoverProvider".to_string(), J::Bool(true)),
                     ("definitionProvider".to_string(), J::Bool(true)),
+                    ("referencesProvider".to_string(), J::Bool(true)),
+                    ("renameProvider".to_string(), J::Bool(true)),
+                    (
+                        "completionProvider".to_string(),
+                        J::Obj(vec![(
+                            "triggerCharacters".to_string(),
+                            J::Arr(vec![J::Str(".".to_string())]),
+                        )]),
+                    ),
+                    ("codeActionProvider".to_string(), J::Bool(true)),
                     (
                         "textDocumentSync".to_string(),
                         J::Obj(vec![
@@ -523,6 +537,34 @@ pub fn serve() -> std::process::ExitCode {
                     send_message(&mut out, &result_response(&id, result));
                 }
             }
+            "textDocument/references" => {
+                let result = references_at(&docs, &params);
+                if has_id {
+                    send_message(&mut out, &result_response(&id, result));
+                }
+            }
+            "textDocument/rename" => {
+                if has_id {
+                    match rename_at(&docs, &params) {
+                        Ok(edits) => send_message(&mut out, &result_response(&id, edits)),
+                        Err((code, message)) => {
+                            send_message(&mut out, &error_response(&id, code, &message));
+                        }
+                    }
+                }
+            }
+            "textDocument/completion" => {
+                let result = completion_at(&docs, &params);
+                if has_id {
+                    send_message(&mut out, &result_response(&id, result));
+                }
+            }
+            "textDocument/codeAction" => {
+                let result = code_actions_at(&docs, &params);
+                if has_id {
+                    send_message(&mut out, &result_response(&id, result));
+                }
+            }
             _ => {
                 if has_id {
                     send_message(&mut out, &error_response(&id, -32601, "method not found"));
@@ -544,6 +586,10 @@ struct OpenDoc {
     checked: Option<toto_compiler::hir::CheckedProgram>,
     /// Per-file sources for cross-file jumps: (display path, text).
     file_srcs: Vec<(String, String)>,
+    /// The open file's own lint findings (entry-file spans, buffer
+    /// coordinates): what `publishDiagnostics` reported and what
+    /// code actions offer to fix.
+    lint: Vec<toto_compiler::diag::Diag>,
 }
 
 fn uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
@@ -565,6 +611,7 @@ impl OpenDoc {
             project: None,
             checked: None,
             file_srcs: Vec::new(),
+            lint: Vec::new(),
         }
     }
 
@@ -574,6 +621,7 @@ impl OpenDoc {
         self.project = None;
         self.checked = None;
         self.file_srcs.clear();
+        self.lint = Vec::new();
         let text = self.text.clone();
         let open_path = self.path.to_string_lossy().into_owned();
         let parent = self
@@ -584,50 +632,93 @@ impl OpenDoc {
         // The open buffer overrides disk; `gzv.std` resolves
         // embedded; anything else reads from disk (relative to the
         // open file's directory, like the CLI).
-        let loaded = toto_compiler::project::load_and_check(
-            &open_path,
-            &text,
-            &|p| {
-                if same_file(p, &open_path) {
-                    return Some(text.clone());
-                }
-                if let Some(src) = toto_compiler::stdlib::get(p) {
-                    return Some(src.to_string());
-                }
-                std::fs::read_to_string(p)
-                    .ok()
-                    .or_else(|| std::fs::read_to_string(parent.join(p)).ok())
-            },
-            &[],
-        );
+        let read = |p: &str| -> Option<String> {
+            if same_file(p, &open_path) {
+                return Some(text.clone());
+            }
+            if let Some(src) = toto_compiler::stdlib::get(p) {
+                return Some(src.to_string());
+            }
+            std::fs::read_to_string(p)
+                .ok()
+                .or_else(|| std::fs::read_to_string(parent.join(p)).ok())
+        };
+        let loaded = toto_compiler::project::load_and_check(&open_path, &text, &read, &[]);
+        // Stage 1 hygiene in the editor: Tier A runs on the open
+        // buffer whenever it parses; Tier B additionally runs over
+        // a successful load. Libraries (missing `main` only) get
+        // Tier A; anything else broken gets check errors only.
+        let mut lint_by_path: HashMap<String, Vec<toto_compiler::diag::Diag>> = HashMap::new();
+        let lint_here = |lint_by_path: &mut HashMap<String, Vec<toto_compiler::diag::Diag>>,
+                         display: &str| {
+            if let Some(program) = parse_buffer(&text) {
+                lint_by_path
+                    .entry(display.to_string())
+                    .or_default()
+                    .extend(toto_compiler::lint::lint_file(&program));
+            }
+        };
         let mut notes = Vec::new();
         match loaded {
             Ok((project, checked)) => {
                 for f in &project.files {
                     self.file_srcs.push((f.path.clone(), f.src.clone()));
                 }
+                let entry = project.files[project.entry].path.clone();
+                lint_here(&mut lint_by_path, &entry);
+                lint_by_path
+                    .entry(entry.clone())
+                    .or_default()
+                    .extend(toto_compiler::lint::unused_imports(&project, &read, &[]));
                 self.checked = Some(checked);
                 self.project = Some(project);
-                // Clean slate for every known file.
+                // Clean slate for check errors; the entry file
+                // additionally carries its lint warnings.
                 for (path, _) in &self.file_srcs.clone() {
-                    notes.push(self.diagnostics_note(path, &[]));
+                    let empty = Vec::new();
+                    let diags = lint_by_path.get(path).unwrap_or(&empty);
+                    notes.push(self.diagnostics_note(path, diags));
                 }
             }
             Err(failed) => {
                 for f in &failed.files {
                     self.file_srcs.push((f.path.clone(), f.src.clone()));
                 }
+                let entry = failed
+                    .files
+                    .first()
+                    .map(|f| f.path.clone())
+                    .unwrap_or_default();
+                let has_own_main = parse_buffer(&text).is_some_and(|program| {
+                    program.items.iter().any(|item| {
+                        matches!(&item.kind, toto_compiler::ast::ItemKind::Fn(d) if d.name == "main")
+                    })
+                });
+                let only_missing_main = !has_own_main
+                    && failed
+                        .errors
+                        .iter()
+                        .flat_map(|fd| fd.diags.iter())
+                        .all(|d| d.code == "E0312");
+                if only_missing_main {
+                    lint_here(&mut lint_by_path, &entry);
+                }
                 let mut by_file: HashMap<usize, Vec<toto_compiler::diag::Diag>> = HashMap::new();
                 for fd in &failed.errors {
                     by_file.entry(fd.file).or_default().extend(fd.diags.clone());
                 }
                 for (idx, (path, _)) in self.file_srcs.clone().into_iter().enumerate() {
-                    let empty = Vec::new();
-                    let diags = by_file.get(&idx).unwrap_or(&empty);
-                    notes.push(self.diagnostics_note(&path, diags));
+                    let mut diags = by_file.get(&idx).cloned().unwrap_or_default();
+                    if let Some(extra) = lint_by_path.get(&path) {
+                        diags.extend(extra.iter().cloned());
+                    }
+                    notes.push(self.diagnostics_note(&path, &diags));
                 }
             }
         }
+        // What `publishDiagnostics` reported for the open file is
+        // what code actions may fix: same set, no recomputation.
+        self.lint = lint_by_path.into_values().next().unwrap_or_default();
         notes
     }
 
@@ -638,23 +729,7 @@ impl OpenDoc {
             .find(|(p, _)| p == file_path)
             .map(|(_, s)| s.clone())
             .unwrap_or_default();
-        let items: Vec<J> = diags
-            .iter()
-            .map(|d| {
-                J::Obj(vec![
-                    (
-                        "range".to_string(),
-                        range_json(&src, d.span.start, d.span.end),
-                    ),
-                    (
-                        "severity".to_string(),
-                        J::Num(if d.code.starts_with('E') { 1 } else { 2 }),
-                    ),
-                    ("code".to_string(), J::Str(d.code.to_string())),
-                    ("message".to_string(), J::Str(d.message.clone())),
-                ])
-            })
-            .collect();
+        let items: Vec<J> = diags.iter().map(|d| diagnostic_json(&src, d)).collect();
         notification(
             "textDocument/publishDiagnostics",
             J::Obj(vec![
@@ -672,6 +747,27 @@ fn same_file(candidate: &str, open: &str) -> bool {
     let norm = |s: &str| s.replace('\\', "/").trim_start_matches("./").to_string();
     let (a, b) = (norm(candidate), norm(open));
     a == b || a.ends_with(&format!("/{b}")) || b.ends_with(&format!("/{a}"))
+}
+
+/// One diagnostic as JSON. Lint findings (`E05xx`) are warnings
+/// (severity 2); every other `E` code is an error (severity 1).
+fn diagnostic_json(src: &str, d: &toto_compiler::diag::Diag) -> J {
+    let severity = if d.code.starts_with("E05") {
+        2
+    } else if d.code.starts_with('E') {
+        1
+    } else {
+        2
+    };
+    J::Obj(vec![
+        (
+            "range".to_string(),
+            range_json(src, d.span.start, d.span.end),
+        ),
+        ("severity".to_string(), J::Num(severity)),
+        ("code".to_string(), J::Str(d.code.to_string())),
+        ("message".to_string(), J::Str(d.message.clone())),
+    ])
 }
 
 /// Display paths are relative when under the working directory;
@@ -728,6 +824,17 @@ struct Resolved {
     target: Option<Target>,
 }
 
+/// Append item doc prose to a hover body. Undocumented items
+/// render exactly as before; documented ones gain the verbatim
+/// lines after a blank line (the caller fences Markdown).
+fn with_doc(body: String, doc: &[String]) -> String {
+    if doc.is_empty() {
+        body
+    } else {
+        format!("{body}\n\n{}", doc.join("\n"))
+    }
+}
+
 /// Entry: resolve the name at `(line, character)` in the open
 /// document. Positions outside any known name return `None`.
 /// Resolution context: the open document plus the enclosing
@@ -755,9 +862,20 @@ fn resolve_at(doc: &OpenDoc, line: u64, character: u64) -> Option<Resolved> {
             if span_contains(&fn_name_span(decl), off) {
                 let sig = fn_sig_text(&decl.name, &decl.params, &decl.ret);
                 return Some(Resolved {
-                    hover: sig,
+                    hover: with_doc(sig, &item.doc),
                     target: Some(Target::Func(doc_display(doc), fn_name_span(decl))),
                 });
+            }
+            // Parameters resolve on their declaration site, like
+            // closure parameters do (references needs this for
+            // rename-from-declaration).
+            for p in &decl.params {
+                if span_contains(&p.name_span, off) {
+                    return Some(Resolved {
+                        hover: format!("{}: {}", p.name, ty_text(&p.ty)),
+                        target: Some(Target::Local(p.name_span)),
+                    });
+                }
             }
             cx.enclosing = Some(decl.name.clone());
             push_params(&mut scopes, &decl.params);
@@ -768,7 +886,7 @@ fn resolve_at(doc: &OpenDoc, line: u64, character: u64) -> Option<Resolved> {
         ItemKind::Struct(decl) => {
             if span_contains(&decl.name_span, off) {
                 return Some(Resolved {
-                    hover: struct_sig_text(cx.doc, &decl.name),
+                    hover: with_doc(struct_sig_text(cx.doc, &decl.name), &item.doc),
                     target: Some(Target::Struct(doc_display(cx.doc), decl.name_span)),
                 });
             }
@@ -795,7 +913,7 @@ fn resolve_at(doc: &OpenDoc, line: u64, character: u64) -> Option<Resolved> {
                         ty_text(&d.ret)
                     );
                     return Some(Resolved {
-                        hover: format!("unsafe extern (C)\n{sig}"),
+                        hover: with_doc(format!("unsafe extern (C)\n{sig}"), &item.doc),
                         target: Some(Target::Extern(doc_display(cx.doc), d.name_span)),
                     });
                 }
@@ -806,7 +924,7 @@ fn resolve_at(doc: &OpenDoc, line: u64, character: u64) -> Option<Resolved> {
             for b in &decl.bindings {
                 if span_contains(&b.name_span, off) {
                     return Some(Resolved {
-                        hover: format!("state {}: {}", b.name, ty_text(&b.ty)),
+                        hover: with_doc(format!("state {}: {}", b.name, ty_text(&b.ty)), &item.doc),
                         target: Some(Target::State(doc_display(cx.doc), b.name_span)),
                     });
                 }
@@ -816,7 +934,7 @@ fn resolve_at(doc: &OpenDoc, line: u64, character: u64) -> Option<Resolved> {
             if span_contains(&decl.func.name_span, off) {
                 let sig = fn_sig_text(&decl.func.name, &decl.func.params, &decl.func.ret);
                 return Some(Resolved {
-                    hover: format!("migrate {sig}"),
+                    hover: with_doc(format!("migrate {sig}"), &item.doc),
                     target: Some(Target::Func(doc_display(cx.doc), fn_name_span(&decl.func))),
                 });
             }
@@ -967,7 +1085,7 @@ fn resolve_stmt(
             scopes.pop();
             r
         }
-        StmtKind::Go { body } => resolve_block(program, body, off, scopes, cx),
+        StmtKind::Spawn { body } => resolve_block(program, body, off, scopes, cx),
         StmtKind::Select { cases, default } => {
             for case in cases {
                 match case {
@@ -1157,13 +1275,13 @@ fn resolve_global(program: &Program, name: &str, cx: &Cx) -> Option<Resolved> {
         match &item.kind {
             ItemKind::Fn(d) if d.name == name => {
                 return Some(Resolved {
-                    hover: fn_sig_text(&d.name, &d.params, &d.ret),
+                    hover: with_doc(fn_sig_text(&d.name, &d.params, &d.ret), &item.doc),
                     target: Some(Target::Func(doc_display(cx.doc), fn_name_span(d))),
                 });
             }
             ItemKind::Struct(d) if d.name == name => {
                 return Some(Resolved {
-                    hover: struct_sig_text(cx.doc, &d.name),
+                    hover: with_doc(struct_sig_text(cx.doc, &d.name), &item.doc),
                     target: Some(Target::Struct(doc_display(cx.doc), d.name_span)),
                 });
             }
@@ -1181,7 +1299,7 @@ fn resolve_global(program: &Program, name: &str, cx: &Cx) -> Option<Resolved> {
                             ty_text(&d.ret)
                         );
                         return Some(Resolved {
-                            hover: format!("unsafe extern (C)\n{sig}"),
+                            hover: with_doc(format!("unsafe extern (C)\n{sig}"), &item.doc),
                             target: Some(Target::Extern(doc_display(cx.doc), d.name_span)),
                         });
                     }
@@ -1191,7 +1309,10 @@ fn resolve_global(program: &Program, name: &str, cx: &Cx) -> Option<Resolved> {
                 for b in &decl.bindings {
                     if b.name == name {
                         return Some(Resolved {
-                            hover: format!("state {}: {}", b.name, ty_text(&b.ty)),
+                            hover: with_doc(
+                                format!("state {}: {}", b.name, ty_text(&b.ty)),
+                                &item.doc,
+                            ),
                             target: Some(Target::State(doc_display(cx.doc), b.name_span)),
                         });
                     }
@@ -1200,7 +1321,7 @@ fn resolve_global(program: &Program, name: &str, cx: &Cx) -> Option<Resolved> {
             ItemKind::Migrate(decl) if decl.func.name == name => {
                 let sig = fn_sig_text(&decl.func.name, &decl.func.params, &decl.func.ret);
                 return Some(Resolved {
-                    hover: format!("migrate {sig}"),
+                    hover: with_doc(format!("migrate {sig}"), &item.doc),
                     target: Some(Target::Func(doc_display(cx.doc), fn_name_span(&decl.func))),
                 });
             }
@@ -1217,13 +1338,13 @@ fn resolve_global(program: &Program, name: &str, cx: &Cx) -> Option<Resolved> {
             match &item.kind {
                 ItemKind::Fn(d) if d.name == name => {
                     return Some(Resolved {
-                        hover: fn_sig_text(&d.name, &d.params, &d.ret),
+                        hover: with_doc(fn_sig_text(&d.name, &d.params, &d.ret), &item.doc),
                         target: Some(Target::Func(path.clone(), fn_name_span(d))),
                     });
                 }
                 ItemKind::Struct(d) if d.name == name => {
                     return Some(Resolved {
-                        hover: format!("struct {}", d.name),
+                        hover: with_doc(format!("struct {}", d.name), &item.doc),
                         target: Some(Target::Struct(path.clone(), d.name_span)),
                     });
                 }
@@ -1231,7 +1352,10 @@ fn resolve_global(program: &Program, name: &str, cx: &Cx) -> Option<Resolved> {
                     for b in &decl.bindings {
                         if b.name == name {
                             return Some(Resolved {
-                                hover: format!("state {}: {}", b.name, ty_text(&b.ty)),
+                                hover: with_doc(
+                                    format!("state {}: {}", b.name, ty_text(&b.ty)),
+                                    &item.doc,
+                                ),
                                 target: Some(Target::State(path.clone(), b.name_span)),
                             });
                         }
@@ -1240,7 +1364,7 @@ fn resolve_global(program: &Program, name: &str, cx: &Cx) -> Option<Resolved> {
                 ItemKind::Migrate(decl) if decl.func.name == name => {
                     let sig = fn_sig_text(&decl.func.name, &decl.func.params, &decl.func.ret);
                     return Some(Resolved {
-                        hover: format!("migrate {sig}"),
+                        hover: with_doc(format!("migrate {sig}"), &item.doc),
                         target: Some(Target::Func(path.clone(), fn_name_span(&decl.func))),
                     });
                 }
@@ -1397,7 +1521,7 @@ fn hstmt_type_at(stmt: &toto_compiler::hir::HStmt, off: usize) -> Option<Ty> {
         HStmtKind::For { iter, body, .. } => {
             hexpr_type_at(iter, off).or_else(|| hir_type_at(body, off))
         }
-        HStmtKind::Go { body, .. } => hir_type_at(body, off),
+        HStmtKind::Spawn { body, .. } => hir_type_at(body, off),
         HStmtKind::Select { cases, default } => {
             for case in cases {
                 let found = match case {
@@ -1538,6 +1662,1616 @@ fn definition_at(docs: &HashMap<String, OpenDoc>, params: &J) -> J {
         .map(|(_, s)| s.clone())
         .unwrap_or_default();
     location(&file_uri(&doc.path, &path), &src, span)
+}
+
+/// `textDocument/references`: every use of the symbol at the cursor
+/// across the open file's project. Declaration sites join the list
+/// only when the context asks (`includeDeclaration`). Builtins and
+/// unresolvable positions yield an empty list, never null.
+fn references_at(docs: &HashMap<String, OpenDoc>, params: &J) -> J {
+    let (uri, line, character) = doc_position(params);
+    let include_decl = matches!(
+        params
+            .get("context")
+            .and_then(|c| c.get("includeDeclaration")),
+        Some(J::Bool(true))
+    );
+    let Some(doc) = docs.get(&uri) else {
+        return J::Null;
+    };
+    let Some(target) = resolve_at(doc, line, character).and_then(|r| r.target) else {
+        return J::Null;
+    };
+    J::Arr(
+        find_references(doc, &target, include_decl)
+            .into_iter()
+            .map(|(uri, src, span)| location(&uri, &src, span))
+            .collect(),
+    )
+}
+
+/// One collected occurrence. `local_decl` is the declaration span a
+/// value occurrence resolves to; `None` means no visible local, i.e.
+/// a global, builtin, or undefined reference.
+struct NameUse {
+    name: String,
+    span: Span,
+    local_decl: Option<Span>,
+}
+
+#[derive(PartialEq, Eq)]
+enum DeclKind {
+    Func,
+    Struct,
+    StructField,
+    Extern,
+    State,
+    MigrateFn,
+}
+
+struct DeclSite {
+    kind: DeclKind,
+    name: String,
+    span: Span,
+    struct_name: Option<String>,
+    /// Item doc lines (empty when undocumented). Extern decls
+    /// and state bindings carry their item's doc, mirroring
+    /// hover and `toto doc`.
+    doc: Vec<String>,
+}
+
+/// Scope-aware occurrence collector: one walk per file gathers every
+/// value use with its resolved local declaration, plus every
+/// declaration site. Shadowing is honored exactly like `resolve_*`.
+#[derive(Default)]
+struct RefWalk {
+    scopes: Vec<HashMap<String, Span>>,
+    vars: Vec<NameUse>,
+    struct_lits: Vec<(String, Span)>,
+    type_refs: Vec<(String, Span)>,
+    field_uses: Vec<(String, Span)>,
+    lit_fields: Vec<(String, String, Span)>,
+    decls: Vec<DeclSite>,
+    /// Local names per function index, plus declaration span to
+    /// function index: rename's capture check needs function-level
+    /// precision (a colliding local in another function is harmless).
+    fn_locals: Vec<HashSet<String>>,
+    current_fn: Option<usize>,
+    decl_fn: HashMap<(u32, u32), usize>,
+    /// Value names used as globals per function index (no visible
+    /// local): renaming a local to one of these would capture the
+    /// use. Struct/type/field positions are syntax-determined and
+    /// cannot be captured by locals, so only `Var` occurrences count.
+    fn_var_globals: Vec<HashSet<String>>,
+}
+
+/// Byte length as u32: identifier spans always fit (the parser
+/// itself stores them as u32).
+fn u32_len(text: &str) -> u32 {
+    u32::try_from(text.len()).expect("span fits in u32")
+}
+
+fn name_span_at(start: u32, name: &str) -> Span {
+    Span::new(start, start + u32_len(name))
+}
+
+/// Field-name span inside a `base.name` occurrence: the parser merges
+/// the whole expression span through the name token, so the name is
+/// exactly the trailing span. (Identifiers are ASCII, and span math
+/// is byte-based either way.)
+fn field_name_span(span: Span, name: &str) -> Span {
+    Span::new(span.end.saturating_sub(u32_len(name)), span.end)
+}
+
+impl RefWalk {
+    fn declare(&mut self, name: &str, span: Span) {
+        if let Some(frame) = self.scopes.last_mut() {
+            frame.entry(name.to_string()).or_insert(span);
+        }
+        if let Some(f) = self.current_fn {
+            self.fn_locals[f].insert(name.to_string());
+            self.decl_fn.insert((span.start, span.end), f);
+        }
+    }
+
+    fn collect_program(&mut self, program: &toto_compiler::ast::Program) {
+        for item in &program.items {
+            match &item.kind {
+                ItemKind::Fn(decl) => {
+                    self.decls.push(DeclSite {
+                        kind: DeclKind::Func,
+                        name: decl.name.clone(),
+                        span: decl.name_span,
+                        struct_name: None,
+                        doc: item.doc.clone(),
+                    });
+                    let f = self.fn_locals.len();
+                    self.fn_locals.push(HashSet::new());
+                    self.fn_var_globals.push(HashSet::new());
+                    self.current_fn = Some(f);
+                    self.scopes.push(HashMap::new());
+                    for p in &decl.params {
+                        self.declare(&p.name, p.name_span);
+                        self.collect_ty(&p.ty);
+                    }
+                    self.collect_ty(&decl.ret);
+                    self.collect_block(&decl.body);
+                    self.scopes.pop();
+                    self.current_fn = None;
+                }
+                ItemKind::Struct(decl) => {
+                    self.decls.push(DeclSite {
+                        kind: DeclKind::Struct,
+                        name: decl.name.clone(),
+                        span: decl.name_span,
+                        struct_name: None,
+                        doc: item.doc.clone(),
+                    });
+                    for f in &decl.fields {
+                        self.decls.push(DeclSite {
+                            kind: DeclKind::StructField,
+                            name: f.name.clone(),
+                            span: f.span,
+                            struct_name: Some(decl.name.clone()),
+                            doc: Vec::new(),
+                        });
+                        self.collect_ty(&f.ty);
+                    }
+                }
+                ItemKind::Extern(block) => {
+                    for d in &block.decls {
+                        self.decls.push(DeclSite {
+                            kind: DeclKind::Extern,
+                            name: d.name.clone(),
+                            span: d.name_span,
+                            struct_name: None,
+                            doc: item.doc.clone(),
+                        });
+                        for p in &d.params {
+                            self.collect_ty(&p.ty);
+                        }
+                        self.collect_ty(&d.ret);
+                    }
+                }
+                ItemKind::State(decl) => {
+                    for b in &decl.bindings {
+                        self.decls.push(DeclSite {
+                            kind: DeclKind::State,
+                            name: b.name.clone(),
+                            span: b.name_span,
+                            struct_name: None,
+                            doc: item.doc.clone(),
+                        });
+                        self.collect_ty(&b.ty);
+                        if let Some(init) = &b.init {
+                            self.scopes.push(HashMap::new());
+                            self.collect_expr(init);
+                            self.scopes.pop();
+                        }
+                    }
+                }
+                ItemKind::Migrate(decl) => {
+                    self.decls.push(DeclSite {
+                        kind: DeclKind::MigrateFn,
+                        name: decl.func.name.clone(),
+                        span: decl.func.name_span,
+                        struct_name: None,
+                        doc: item.doc.clone(),
+                    });
+                    let f = self.fn_locals.len();
+                    self.fn_locals.push(HashSet::new());
+                    self.fn_var_globals.push(HashSet::new());
+                    self.current_fn = Some(f);
+                    self.scopes.push(HashMap::new());
+                    for p in &decl.func.params {
+                        self.declare(&p.name, p.name_span);
+                        self.collect_ty(&p.ty);
+                    }
+                    self.collect_ty(&decl.func.ret);
+                    self.collect_block(&decl.func.body);
+                    self.scopes.pop();
+                    self.current_fn = None;
+                }
+                ItemKind::Import(_) => {}
+            }
+        }
+    }
+
+    fn collect_block(&mut self, block: &toto_compiler::ast::Block) {
+        self.scopes.push(HashMap::new());
+        for stmt in &block.stmts {
+            self.collect_stmt(stmt);
+        }
+        if let Some(tail) = &block.tail {
+            self.collect_expr(tail);
+        }
+        self.scopes.pop();
+    }
+
+    fn collect_stmt(&mut self, stmt: &toto_compiler::ast::Stmt) {
+        match &stmt.node {
+            toto_compiler::ast::StmtKind::Let {
+                name,
+                name_span,
+                ty,
+                value,
+                ..
+            } => {
+                self.collect_expr(value);
+                if let Some(t) = ty {
+                    self.collect_ty(t);
+                }
+                self.declare(name, *name_span);
+            }
+            toto_compiler::ast::StmtKind::Assign { target, value } => {
+                match target {
+                    toto_compiler::ast::AssignTarget::Var(name, span) => {
+                        let resolved = lookup(&self.scopes, name);
+                        if resolved.is_none()
+                            && let Some(f) = self.current_fn
+                        {
+                            self.fn_var_globals[f].insert(name.clone());
+                        }
+                        self.vars.push(NameUse {
+                            name: name.clone(),
+                            span: *span,
+                            local_decl: resolved,
+                        });
+                    }
+                    toto_compiler::ast::AssignTarget::Field(base, name, span) => {
+                        self.collect_expr(base);
+                        self.field_uses
+                            .push((name.clone(), field_name_span(*span, name)));
+                    }
+                    toto_compiler::ast::AssignTarget::Index(base, index, _) => {
+                        self.collect_expr(base);
+                        self.collect_expr(index);
+                    }
+                }
+                self.collect_expr(value);
+            }
+            toto_compiler::ast::StmtKind::Expr(e) | toto_compiler::ast::StmtKind::Return(e) => {
+                self.collect_expr(e)
+            }
+            toto_compiler::ast::StmtKind::Break | toto_compiler::ast::StmtKind::Continue => {}
+            toto_compiler::ast::StmtKind::While { cond, body } => {
+                self.collect_expr(cond);
+                self.collect_block(body);
+            }
+            toto_compiler::ast::StmtKind::For {
+                name,
+                name_span,
+                iter,
+                body,
+            } => {
+                self.collect_expr(iter);
+                self.scopes.push(HashMap::new());
+                self.declare(name, *name_span);
+                for stmt in &body.stmts {
+                    self.collect_stmt(stmt);
+                }
+                if let Some(tail) = &body.tail {
+                    self.collect_expr(tail);
+                }
+                self.scopes.pop();
+            }
+            toto_compiler::ast::StmtKind::Spawn { body } => self.collect_block(body),
+            toto_compiler::ast::StmtKind::Select { cases, default } => {
+                for case in cases {
+                    match case {
+                        toto_compiler::ast::SelectCase::Recv { name, chan, body } => {
+                            self.collect_expr(chan);
+                            self.scopes.push(HashMap::new());
+                            if let Some((n, s)) = name {
+                                self.declare(n, *s);
+                            }
+                            for stmt in &body.stmts {
+                                self.collect_stmt(stmt);
+                            }
+                            if let Some(tail) = &body.tail {
+                                self.collect_expr(tail);
+                            }
+                            self.scopes.pop();
+                        }
+                        toto_compiler::ast::SelectCase::Send { chan, value, body } => {
+                            self.collect_expr(chan);
+                            self.collect_expr(value);
+                            self.collect_block(body);
+                        }
+                    }
+                }
+                if let Some(body) = default {
+                    self.collect_block(body);
+                }
+            }
+        }
+    }
+
+    fn collect_expr(&mut self, expr: &toto_compiler::ast::Expr) {
+        match &expr.node {
+            toto_compiler::ast::ExprKind::Var(name) => {
+                let resolved = lookup(&self.scopes, name);
+                if resolved.is_none()
+                    && let Some(f) = self.current_fn
+                {
+                    self.fn_var_globals[f].insert(name.clone());
+                }
+                self.vars.push(NameUse {
+                    name: name.clone(),
+                    span: expr.span,
+                    local_decl: resolved,
+                });
+            }
+            toto_compiler::ast::ExprKind::Call { callee, args } => {
+                self.collect_expr(callee);
+                for arg in args {
+                    self.collect_expr(arg);
+                }
+            }
+            toto_compiler::ast::ExprKind::Field { base, name } => {
+                self.collect_expr(base);
+                // No dedicated name span in the AST, but the parser
+                // merges the expression span through the name token,
+                // so the name is exactly the trailing span.
+                self.field_uses
+                    .push((name.clone(), field_name_span(expr.span, name)));
+            }
+            toto_compiler::ast::ExprKind::StructLit { name, fields } => {
+                self.struct_lits
+                    .push((name.clone(), name_span_at(expr.span.start, name)));
+                for (fname, value, fspan) in fields {
+                    self.lit_fields.push((name.clone(), fname.clone(), *fspan));
+                    self.collect_expr(value);
+                }
+            }
+            toto_compiler::ast::ExprKind::If {
+                cond,
+                then_b,
+                else_b,
+            } => {
+                self.collect_expr(cond);
+                self.collect_block(then_b);
+                if let Some(else_b) = else_b {
+                    self.collect_block(else_b);
+                }
+            }
+            toto_compiler::ast::ExprKind::Closure { params, body, .. } => {
+                self.scopes.push(HashMap::new());
+                for p in params {
+                    self.declare(&p.name, p.name_span);
+                    self.collect_ty(&p.ty);
+                }
+                self.collect_block(body);
+                self.scopes.pop();
+            }
+            toto_compiler::ast::ExprKind::Array(items) => {
+                for item in items {
+                    self.collect_expr(item);
+                }
+            }
+            toto_compiler::ast::ExprKind::Range(a, b) => {
+                self.collect_expr(a);
+                self.collect_expr(b);
+            }
+            toto_compiler::ast::ExprKind::Binary { left, right, .. } => {
+                self.collect_expr(left);
+                self.collect_expr(right);
+            }
+            toto_compiler::ast::ExprKind::Unary { expr, .. } => self.collect_expr(expr),
+            toto_compiler::ast::ExprKind::Send { chan, value } => {
+                self.collect_expr(chan);
+                self.collect_expr(value);
+            }
+            toto_compiler::ast::ExprKind::Recv { chan } => self.collect_expr(chan),
+            toto_compiler::ast::ExprKind::ChanNew { cap, .. } => {
+                if let Some(cap) = cap {
+                    self.collect_expr(cap);
+                }
+            }
+            toto_compiler::ast::ExprKind::Question(inner) => self.collect_expr(inner),
+            toto_compiler::ast::ExprKind::Index { base, index } => {
+                self.collect_expr(base);
+                self.collect_expr(index);
+            }
+            toto_compiler::ast::ExprKind::Ok(inner)
+            | toto_compiler::ast::ExprKind::Err(inner)
+            | toto_compiler::ast::ExprKind::Some(inner) => self.collect_expr(inner),
+            toto_compiler::ast::ExprKind::Int(_)
+            | toto_compiler::ast::ExprKind::Float(_)
+            | toto_compiler::ast::ExprKind::Str(_)
+            | toto_compiler::ast::ExprKind::Bool(_)
+            | toto_compiler::ast::ExprKind::Unit
+            | toto_compiler::ast::ExprKind::None => {}
+        }
+    }
+
+    fn collect_ty(&mut self, ty: &toto_compiler::ast::Type) {
+        match &ty.kind {
+            toto_compiler::ast::TypeKind::Named { name, args } => {
+                self.type_refs
+                    .push((name.clone(), name_span_at(ty.span.start, name)));
+                for arg in args {
+                    self.collect_ty(arg);
+                }
+            }
+            toto_compiler::ast::TypeKind::Ptr(inner) => self.collect_ty(inner),
+            toto_compiler::ast::TypeKind::Fn { params, ret } => {
+                for param in params {
+                    self.collect_ty(param);
+                }
+                self.collect_ty(ret);
+            }
+        }
+    }
+}
+
+/// Parse every project file and collect occurrences once; shared by
+/// references and rename so both see the same program view.
+fn walk_project(doc: &OpenDoc) -> Vec<(String, String, RefWalk)> {
+    let mut per_file: Vec<(String, String, RefWalk)> = Vec::new();
+    for (display, src) in &doc.file_srcs {
+        let Some(program) = parse_buffer(src) else {
+            continue;
+        };
+        let mut walk = RefWalk::default();
+        walk.collect_program(&program);
+        per_file.push((display.clone(), src.clone(), walk));
+    }
+    if !per_file.iter().any(|(d, _, _)| d == &doc_display(doc))
+        && let Some(program) = parse_buffer(&doc.text)
+    {
+        let mut walk = RefWalk::default();
+        walk.collect_program(&program);
+        per_file.push((doc_display(doc), doc.text.clone(), walk));
+    }
+    per_file
+}
+
+/// A target's own name, sliced from its declaration site.
+fn target_name_in(
+    per_file: &[(String, String, RefWalk)],
+    display: &str,
+    span: Span,
+) -> Option<String> {
+    per_file
+        .iter()
+        .find(|(d, _, _)| d == display)
+        .and_then(|(_, src, _)| src.get(span.start as usize..span.end as usize))
+        .map(str::to_string)
+}
+
+/// The struct declaring a field plus whether the field name is
+/// unique program-wide (bare `x.f` attribution needs uniqueness).
+/// Returns `None` when the declaration site cannot be found.
+fn field_owner_in(
+    per_file: &[(String, String, RefWalk)],
+    display: &str,
+    span: Span,
+    field: &str,
+) -> Option<(String, bool)> {
+    let owner = per_file.iter().find_map(|(d, src, _)| {
+        if d != display {
+            return None;
+        }
+        let program = parse_buffer(src)?;
+        program.items.iter().find_map(|item| match &item.kind {
+            ItemKind::Struct(decl) if decl.fields.iter().any(|f| f.span == span) => {
+                Some(decl.name.clone())
+            }
+            _ => None,
+        })
+    })?;
+    let mut declarers = 0;
+    for (_, _, walk) in per_file {
+        if walk
+            .decls
+            .iter()
+            .any(|d| d.kind == DeclKind::StructField && d.name == field)
+        {
+            declarers += 1;
+        }
+    }
+    Some((owner, declarers == 1))
+}
+
+/// All use sites of `target` across the open file's project, in file
+/// then span order, as (uri, file text, span) triples. Locals never
+/// cross files; globals are matched by name only where no visible
+/// local shadows them. Field uses match by name only when exactly
+/// one struct declares the field — otherwise the request yields
+/// nothing rather than a wrong set (rename safety).
+fn find_references(
+    doc: &OpenDoc,
+    target: &Target,
+    include_decl: bool,
+) -> Vec<(String, String, Span)> {
+    let per_file = walk_project(doc);
+    let target_name =
+        |display: &str, span: Span| -> Option<String> { target_name_in(&per_file, display, span) };
+    let mut hits: Vec<(usize, Span)> = Vec::new();
+    let push_var_uses =
+        |hits: &mut Vec<(usize, Span)>, per_file: &[(String, String, RefWalk)], name: &str| {
+            for (i, (_, _, walk)) in per_file.iter().enumerate() {
+                for u in &walk.vars {
+                    if u.name == name && u.local_decl.is_none() {
+                        hits.push((i, u.span));
+                    }
+                }
+            }
+        };
+    match target {
+        Target::Builtin => {}
+        Target::Local(decl) => {
+            if let Some(i) = per_file.iter().position(|(d, _, _)| d == &doc_display(doc)) {
+                for u in &per_file[i].2.vars {
+                    if u.local_decl == Some(*decl) {
+                        hits.push((i, u.span));
+                    }
+                }
+                if include_decl {
+                    hits.push((i, *decl));
+                }
+            }
+        }
+        Target::Func(path, span) | Target::Extern(path, span) | Target::State(path, span) => {
+            let Some(name) = target_name(path, *span) else {
+                return vec![];
+            };
+            push_var_uses(&mut hits, &per_file, &name);
+            if include_decl {
+                for (i, (display, _, walk)) in per_file.iter().enumerate() {
+                    let want = match target {
+                        Target::Func(..) => DeclKind::Func,
+                        Target::Extern(..) => DeclKind::Extern,
+                        _ => DeclKind::State,
+                    };
+                    for d in &walk.decls {
+                        if d.kind == want && d.name == name && display == path {
+                            hits.push((i, d.span));
+                        }
+                    }
+                }
+            }
+        }
+        Target::Struct(path, span) => {
+            let Some(name) = target_name(path, *span) else {
+                return vec![];
+            };
+            for (i, (_, _, walk)) in per_file.iter().enumerate() {
+                for (n, s) in walk.struct_lits.iter().chain(walk.type_refs.iter()) {
+                    if n == &name {
+                        hits.push((i, *s));
+                    }
+                }
+                for d in &walk.decls {
+                    if d.kind == DeclKind::MigrateFn && d.name == name {
+                        hits.push((i, d.span));
+                    }
+                }
+                if include_decl {
+                    for d in &walk.decls {
+                        if d.kind == DeclKind::Struct && d.name == name {
+                            hits.push((i, d.span));
+                        }
+                    }
+                }
+            }
+        }
+        Target::Field(path, span) => {
+            let Some(name) = target_name(path, *span) else {
+                return vec![];
+            };
+            // Yield nothing when the declaration cannot be found or
+            // the field name is ambiguous program-wide.
+            let Some((owner, true)) = field_owner_in(&per_file, path, *span, &name) else {
+                return vec![];
+            };
+            for (i, (_, _, walk)) in per_file.iter().enumerate() {
+                for (n, s) in &walk.field_uses {
+                    if n == &name {
+                        hits.push((i, *s));
+                    }
+                }
+                for (sname, fname, fspan) in &walk.lit_fields {
+                    if sname == &owner && fname == &name {
+                        hits.push((i, *fspan));
+                    }
+                }
+                if include_decl {
+                    for d in &walk.decls {
+                        if d.kind == DeclKind::StructField
+                            && d.name == name
+                            && d.struct_name.as_deref() == Some(owner.as_str())
+                        {
+                            hits.push((i, d.span));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    hits.sort_by_key(|(i, s)| (*i, s.start, s.end));
+    hits.into_iter()
+        .map(|(i, span)| {
+            let (display, src, _) = &per_file[i];
+            (file_uri(&doc.path, display), src.clone(), span)
+        })
+        .collect()
+}
+
+/// `textDocument/rename`: rewrite every use of the symbol at the
+/// cursor to `newName`, returning a `WorkspaceEdit`. Refusals are
+/// errors, never partial edits: unknown target, builtin, invalid or
+/// keyword name, duplicate top-level or field name, and capture
+/// (the new name would resolve differently after the rewrite).
+/// A rename to the current name succeeds with empty changes.
+fn rename_at(docs: &HashMap<String, OpenDoc>, params: &J) -> Result<J, (i64, String)> {
+    let invalid = |m: String| (-32602i64, m);
+    let failed = |m: String| (-32803i64, m);
+    let (uri, line, character) = doc_position(params);
+    let new_name = match params.get("newName").and_then(J::as_str) {
+        Some(n) => n.to_string(),
+        None => return Err(invalid("rename needs a newName string".to_string())),
+    };
+    let Some(doc) = docs.get(&uri) else {
+        return Err(failed("no such open document".to_string()));
+    };
+    let Some(target) = resolve_at(doc, line, character).and_then(|r| r.target) else {
+        return Err(failed("nothing renameable here".to_string()));
+    };
+    if matches!(target, Target::Builtin) {
+        return Err(failed("cannot rename a builtin".to_string()));
+    }
+    let is_field = matches!(target, Target::Field(..));
+    if !valid_rename_name(&new_name) {
+        return Err(invalid(format!("`{new_name}` is not a valid name")));
+    }
+    if toto_compiler::token::keyword(&new_name).is_some() {
+        return Err(invalid(format!("`{new_name}` is a keyword")));
+    }
+    // Builtins live in the value namespace: a value rename to one
+    // would rebind every use. (Field names live in their struct and
+    // may reuse builtin spellings.)
+    if !is_field && toto_compiler::builtins::is_builtin(&new_name) {
+        return Err(failed(format!("`{new_name}` is a builtin")));
+    }
+    let walked = walk_project(doc);
+    let entry_display = doc_display(doc);
+    let old_name = match &target {
+        Target::Local(span) => doc
+            .text
+            .get(span.start as usize..span.end as usize)
+            .map(str::to_string),
+        Target::Func(path, span)
+        | Target::Extern(path, span)
+        | Target::State(path, span)
+        | Target::Struct(path, span)
+        | Target::Field(path, span) => target_name_in(&walked, path, *span),
+        Target::Builtin => None,
+    };
+    let Some(old_name) = old_name else {
+        return Err(failed("cannot read the target name".to_string()));
+    };
+    if old_name == new_name {
+        return Ok(J::Obj(vec![("changes".to_string(), J::Obj(vec![]))]));
+    }
+    // Program-wide top-level names and per-file locals for the
+    // duplicate/capture checks.
+    let mut top_names: HashSet<String> = HashSet::new();
+    for (_, _, walk) in &walked {
+        for d in &walk.decls {
+            match d.kind {
+                DeclKind::Func
+                | DeclKind::Struct
+                | DeclKind::Extern
+                | DeclKind::State
+                | DeclKind::MigrateFn => {
+                    top_names.insert(d.name.clone());
+                }
+                DeclKind::StructField => {}
+            }
+        }
+    }
+    match &target {
+        Target::Builtin => {}
+        Target::Local(decl) => {
+            let Some(entry) = walked.iter().find(|(d, _, _)| d == &entry_display) else {
+                return Err(failed("stale program view".to_string()));
+            };
+            match entry.2.decl_fn.get(&(decl.start, decl.end)) {
+                Some(f) if entry.2.fn_locals[*f].contains(&new_name) => {
+                    return Err(failed(format!(
+                        "`{new_name}` is already bound in this function"
+                    )));
+                }
+                Some(f) if entry.2.fn_var_globals[*f].contains(&new_name) => {
+                    return Err(failed(format!(
+                        "`{new_name}` is used as a global in this function"
+                    )));
+                }
+                Some(_) => {}
+                None => return Err(failed("stale program view".to_string())),
+            }
+        }
+        Target::Func(..) | Target::Extern(..) | Target::State(..) => {
+            if top_names.contains(&new_name) {
+                return Err(failed(format!("`{new_name}` is already declared")));
+            }
+        }
+        Target::Struct(..) => {
+            if top_names.contains(&new_name) {
+                return Err(failed(format!("`{new_name}` is already declared")));
+            }
+        }
+        Target::Field(path, span) => {
+            let Some(name) = target_name_in(&walked, path, *span) else {
+                return Err(failed("cannot read the target name".to_string()));
+            };
+            let Some((owner, unique)) = field_owner_in(&walked, path, *span, &name) else {
+                return Err(failed("cannot read the field declaration".to_string()));
+            };
+            if !unique {
+                return Err(failed(
+                    "cannot rename an ambiguous field (declared by several structs)".to_string(),
+                ));
+            }
+            let clash = walked.iter().any(|(_, _, walk)| {
+                walk.decls.iter().any(|d| {
+                    d.kind == DeclKind::StructField
+                        && d.name == new_name
+                        && d.struct_name.as_deref() == Some(owner.as_str())
+                })
+            });
+            if clash {
+                return Err(failed(format!(
+                    "`{owner}` already has a field `{new_name}`"
+                )));
+            }
+        }
+    }
+    let hits = find_references(doc, &target, true);
+    if hits.is_empty() {
+        return Err(failed("nothing to rename".to_string()));
+    }
+    // Capture check for value globals: the new name must not be
+    // bound as a local in any edited file (a use there would stop
+    // resolving to the renamed target).
+    if matches!(
+        target,
+        Target::Func(..) | Target::Extern(..) | Target::State(..)
+    ) {
+        let edited_uris: HashSet<&str> = hits.iter().map(|(u, _, _)| u.as_str()).collect();
+        for (display, _, walk) in &walked {
+            let uri = file_uri(&doc.path, display);
+            if !edited_uris.contains(uri.as_str()) {
+                continue;
+            }
+            if walk
+                .fn_locals
+                .iter()
+                .any(|locals| locals.contains(&new_name))
+            {
+                return Err(failed(format!(
+                    "`{new_name}` is bound as a local in {display}"
+                )));
+            }
+        }
+    }
+    // Group consecutive same-uri edits, preserving file then span order.
+    let mut changes: Vec<(String, Vec<J>)> = Vec::new();
+    for (uri, src, span) in hits {
+        let edit = J::Obj(vec![
+            ("range".to_string(), range_json(&src, span.start, span.end)),
+            ("newText".to_string(), J::Str(new_name.clone())),
+        ]);
+        match changes.last_mut() {
+            Some((u, list)) if u == &uri => list.push(edit),
+            _ => changes.push((uri, vec![edit])),
+        }
+    }
+    Ok(J::Obj(vec![(
+        "changes".to_string(),
+        J::Obj(
+            changes
+                .into_iter()
+                .map(|(u, list)| (u, J::Arr(list)))
+                .collect(),
+        ),
+    )]))
+}
+
+/// Renameable identifiers: ASCII word characters, never starting
+/// with a digit (the lexer rule). Keywords and builtins are checked
+/// separately so the diagnostics can name the reason.
+fn valid_rename_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `textDocument/completion`: names in scope at the cursor —
+/// visible locals and parameters, project globals, builtins, and
+/// keywords — or, after `name.`, the struct's fields when the base
+/// type is known from the checked program. Positions are UTF-16;
+/// the text edit replaces the typed prefix. An empty list means
+/// "no suggestions" (unknown base, inside strings/comments).
+fn completion_at(docs: &HashMap<String, OpenDoc>, params: &J) -> J {
+    let (uri, line, character) = doc_position(params);
+    let Some(doc) = docs.get(&uri) else {
+        return J::Null;
+    };
+    // Current line text and the cursor's byte index within it.
+    let line_text: &str = doc.text.lines().nth(line as usize).unwrap_or("");
+    let mut col = 0u64;
+    let mut line_off = 0usize;
+    for (i, ch) in line_text.char_indices() {
+        if col >= character {
+            break;
+        }
+        col += ch.len_utf16() as u64;
+        line_off = i + ch.len_utf8();
+    }
+    let before = &line_text[..line_off.min(line_text.len())];
+    // Inside a string literal or comment: no suggestions.
+    if before.matches('"').count() % 2 == 1 || before.contains("//") {
+        return J::Arr(vec![]);
+    }
+    // Identifier prefix immediately before the cursor (ASCII, so
+    // bytes and UTF-16 units coincide).
+    let mut prefix_start = before.len();
+    while prefix_start > 0
+        && (before.as_bytes()[prefix_start - 1].is_ascii_alphanumeric()
+            || before.as_bytes()[prefix_start - 1] == b'_')
+    {
+        prefix_start -= 1;
+    }
+    let prefix = &before[prefix_start..];
+    let prefix_col = character - (before.len() - prefix_start) as u64;
+    // A `base.` immediately before the prefix means member position.
+    let member_base = before[..prefix_start].strip_suffix('.').and_then(|r| {
+        let mut s = r.len();
+        while s > 0 && (r.as_bytes()[s - 1].is_ascii_alphanumeric() || r.as_bytes()[s - 1] == b'_')
+        {
+            s -= 1;
+        }
+        let base = &r[s..];
+        let first = base.as_bytes().first().copied().unwrap_or(b'0');
+        if base.is_empty() || !(first.is_ascii_alphabetic() || first == b'_') {
+            None
+        } else {
+            Some(base.to_string())
+        }
+    });
+    let mut items: Vec<J> = Vec::new();
+    let mut push = |label: &str, kind: i64, detail: &str, sort: &str, doc: Option<&str>| {
+        items.push(complete_item(
+            label, kind, detail, sort, doc, line, prefix_col, character,
+        ));
+    };
+    // The working program: the open buffer, or — for a member
+    // position, where a trailing dot never parses — the buffer with
+    // a synthetic placeholder at the cursor (spans before the
+    // cursor are unaffected). Anything else unparseable yields no
+    // items.
+    let program = match parse_buffer(&doc.text) {
+        Some(program) => program,
+        None => {
+            if member_base.is_none() {
+                return J::Arr(vec![]);
+            }
+            let cursor_off = position_to_offset(&doc.text, line, character);
+            let mut synthetic = doc.text.clone();
+            synthetic.insert_str(cursor_off.min(synthetic.len()), "__complete");
+            match parse_buffer(&synthetic) {
+                Some(program) => program,
+                None => return J::Arr(vec![]),
+            }
+        }
+    };
+    if let Some(base) = member_base {
+        // Member position: the base type from its declaration —
+        // an annotated type or a struct-literal initializer.
+        let cursor_off = position_to_offset(&doc.text, line, character);
+        let base_start = cursor_off.saturating_sub(prefix.len() + 1 + base.len());
+        if let Some(struct_name) = base_struct_name(&program, &base, base_start) {
+            // Entry file first (the working program, not the stale
+            // reload snapshot), then the rest of the project.
+            let entry_display = doc_display(doc);
+            let mut others: Vec<toto_compiler::ast::Program> = Vec::new();
+            for (display, src) in &doc.file_srcs {
+                if display == &entry_display {
+                    continue;
+                }
+                if let Some(prog) = parse_buffer(src) {
+                    others.push(prog);
+                }
+            }
+            let mut found: Option<Vec<(String, String)>> = None;
+            'files: for prog in std::iter::once(&program).chain(others.iter()) {
+                for item in &prog.items {
+                    if let ItemKind::Struct(decl) = &item.kind
+                        && decl.name == struct_name
+                    {
+                        found = Some(
+                            decl.fields
+                                .iter()
+                                .map(|f| (f.name.clone(), ty_text(&f.ty)))
+                                .collect(),
+                        );
+                        break 'files;
+                    }
+                }
+            }
+            if let Some(fields) = found {
+                for (name, ty) in fields {
+                    push(
+                        &name,
+                        5,
+                        &format!("field: {ty}"),
+                        &format!("0_{name}"),
+                        None,
+                    );
+                }
+            }
+        }
+        return J::Arr(items);
+    }
+    // Unqualified position: visible locals first, then globals,
+    // builtins, keywords.
+    let off = position_to_offset(&doc.text, line, character);
+    let mut seen: HashSet<String> = HashSet::new();
+    for (name, _span, is_param) in visible_locals(&program, off) {
+        if seen.insert(name.clone()) {
+            push(
+                &name,
+                6,
+                if is_param { "parameter" } else { "local" },
+                &format!("0_{name}"),
+                None,
+            );
+        }
+    }
+    let walked = walk_project(doc);
+    let mut globals: Vec<(String, i64, String, String)> = Vec::new();
+    for (_, _, w) in &walked {
+        for d in &w.decls {
+            let (kind, detail) = match d.kind {
+                DeclKind::Func | DeclKind::MigrateFn => (3, "function".to_string()),
+                DeclKind::Struct => (22, "struct".to_string()),
+                DeclKind::Extern => (3, "extern".to_string()),
+                DeclKind::State => (6, "state".to_string()),
+                DeclKind::StructField => continue,
+            };
+            if seen.insert(d.name.clone()) {
+                globals.push((d.name.clone(), kind, detail, d.doc.join("\n")));
+            }
+        }
+    }
+    globals.sort();
+    for (name, kind, detail, doc) in &globals {
+        let doc = if doc.is_empty() {
+            None
+        } else {
+            Some(doc.as_str())
+        };
+        push(name, *kind, detail, &format!("1_{name}"), doc);
+    }
+    for builtin in toto_compiler::builtins::BUILTIN_NAMES {
+        if seen.insert(builtin.to_string()) {
+            let detail = builtin_doc(builtin).unwrap_or("builtin");
+            push(builtin, 3, detail, &format!("2_{builtin}"), None);
+        }
+    }
+    for keyword in [
+        "fn", "let", "mut", "if", "else", "while", "for", "in", "return", "break", "continue",
+        "struct", "go", "select", "chan", "defer", "close", "unsafe", "extern", "import", "match",
+        "true", "false",
+    ] {
+        if seen.insert(keyword.to_string()) {
+            push(keyword, 14, "keyword", &format!("3_{keyword}"), None);
+        }
+    }
+    J::Arr(items)
+}
+
+/// One completion item with a prefix-replacing text edit.
+/// Documented globals also carry their `///` prose as Markdown
+/// documentation (same verbatim text as hover); everything
+/// else omits the field exactly as before.
+#[allow(clippy::too_many_arguments)]
+fn complete_item(
+    label: &str,
+    kind: i64,
+    detail: &str,
+    sort: &str,
+    doc: Option<&str>,
+    line: u64,
+    start: u64,
+    end: u64,
+) -> J {
+    let mut obj = vec![
+        ("label".to_string(), J::Str(label.to_string())),
+        ("kind".to_string(), J::Num(kind)),
+        ("detail".to_string(), J::Str(detail.to_string())),
+        ("sortText".to_string(), J::Str(sort.to_string())),
+    ];
+    if let Some(text) = doc {
+        obj.push((
+            "documentation".to_string(),
+            J::Obj(vec![
+                ("kind".to_string(), J::Str("markdown".to_string())),
+                ("value".to_string(), J::Str(text.to_string())),
+            ]),
+        ));
+    }
+    obj.push((
+        "textEdit".to_string(),
+        J::Obj(vec![
+            (
+                "range".to_string(),
+                J::Obj(vec![
+                    ("start".to_string(), pos_json(line, start)),
+                    ("end".to_string(), pos_json(line, end)),
+                ]),
+            ),
+            ("newText".to_string(), J::Str(label.to_string())),
+        ]),
+    ));
+    J::Obj(obj)
+}
+
+/// Struct name behind a member-access base: the declaration the
+/// base name resolves to must carry an annotated struct type or a
+/// struct-literal initializer. Anything else (call results, loop
+/// variables, unresolvable names) yields nothing — member
+/// completion without a proven struct would suggest wrong fields.
+fn base_struct_name(
+    program: &toto_compiler::ast::Program,
+    base: &str,
+    base_start: usize,
+) -> Option<String> {
+    let mut walk = RefWalk::default();
+    walk.collect_program(program);
+    let decl = walk.vars.iter().find_map(|u| {
+        if u.name == base && u.span.start as usize == base_start {
+            u.local_decl
+        } else {
+            None
+        }
+    })?;
+    find_decl_struct(program, &decl)
+}
+
+/// Struct name from a declaration site: annotated `Named` type or
+/// struct-literal initializer. Parameters, lets, and closure
+/// params qualify; loop and select bindings carry no type shape.
+fn find_decl_struct(program: &toto_compiler::ast::Program, decl: &Span) -> Option<String> {
+    fn named_ty(ty: &toto_compiler::ast::Type) -> Option<String> {
+        match &ty.kind {
+            toto_compiler::ast::TypeKind::Named { name, .. } => Some(name.clone()),
+            _ => None,
+        }
+    }
+    fn in_block(block: &toto_compiler::ast::Block, decl: &Span) -> Option<Option<String>> {
+        // Some(found) unambiguous; Some(None) means "declared here
+        // but shapeless" — stop searching, the inner binding wins.
+        for stmt in &block.stmts {
+            match &stmt.node {
+                toto_compiler::ast::StmtKind::Let {
+                    name_span,
+                    ty,
+                    value,
+                    ..
+                } => {
+                    if name_span == decl {
+                        let shaped = ty
+                            .as_ref()
+                            .and_then(named_ty)
+                            .or_else(|| match &value.node {
+                                toto_compiler::ast::ExprKind::StructLit { name, .. } => {
+                                    Some(name.clone())
+                                }
+                                _ => None,
+                            });
+                        return Some(shaped);
+                    }
+                    if let Some(found) = in_expr(value, decl) {
+                        return Some(found);
+                    }
+                }
+                toto_compiler::ast::StmtKind::For { body, .. }
+                | toto_compiler::ast::StmtKind::While { body, .. }
+                | toto_compiler::ast::StmtKind::Spawn { body } => {
+                    if let Some(found) = in_block(body, decl) {
+                        return Some(found);
+                    }
+                }
+                toto_compiler::ast::StmtKind::Select { cases, default } => {
+                    for case in cases {
+                        let body = match case {
+                            toto_compiler::ast::SelectCase::Recv { body, .. }
+                            | toto_compiler::ast::SelectCase::Send { body, .. } => body,
+                        };
+                        if let Some(found) = in_block(body, decl) {
+                            return Some(found);
+                        }
+                    }
+                    if let Some(body) = default
+                        && let Some(found) = in_block(body, decl)
+                    {
+                        return Some(found);
+                    }
+                }
+                toto_compiler::ast::StmtKind::Expr(e)
+                | toto_compiler::ast::StmtKind::Return(e)
+                | toto_compiler::ast::StmtKind::Assign { value: e, .. } => {
+                    if let Some(found) = in_expr(e, decl) {
+                        return Some(found);
+                    }
+                }
+                toto_compiler::ast::StmtKind::Break | toto_compiler::ast::StmtKind::Continue => {}
+            }
+        }
+        if let Some(tail) = &block.tail {
+            return in_expr(tail, decl);
+        }
+        None
+    }
+    fn in_expr(expr: &toto_compiler::ast::Expr, decl: &Span) -> Option<Option<String>> {
+        match &expr.node {
+            toto_compiler::ast::ExprKind::Closure { params, body, .. } => {
+                for p in params {
+                    if &p.name_span == decl {
+                        return Some(named_ty(&p.ty));
+                    }
+                }
+                in_block(body, decl)
+            }
+            toto_compiler::ast::ExprKind::If {
+                cond,
+                then_b,
+                else_b,
+            } => in_expr(cond, decl)
+                .or_else(|| in_block(then_b, decl))
+                .or_else(|| else_b.as_ref().and_then(|b| in_block(b, decl))),
+            _ => expr_children(expr)
+                .into_iter()
+                .find_map(|e| in_expr(e, decl)),
+        }
+    }
+    fn expr_children(expr: &toto_compiler::ast::Expr) -> Vec<&toto_compiler::ast::Expr> {
+        use toto_compiler::ast::ExprKind::*;
+        match &expr.node {
+            Call { callee, args } => {
+                let mut out = vec![callee.as_ref()];
+                out.extend(args.iter());
+                out
+            }
+            StructLit { fields, .. } => fields.iter().map(|(_, v, _)| v).collect(),
+            Array(items) => items.iter().collect(),
+            Range(a, b)
+            | Binary {
+                left: a, right: b, ..
+            }
+            | Index { base: a, index: b } => {
+                vec![a.as_ref(), b.as_ref()]
+            }
+            Field { base, .. }
+            | Unary { expr: base, .. }
+            | Question(base)
+            | Recv { chan: base } => {
+                vec![base.as_ref()]
+            }
+            Send { chan, value } => vec![chan.as_ref(), value.as_ref()],
+            ChanNew { cap, .. } => cap.iter().map(|c| c.as_ref()).collect(),
+            If { .. } | Closure { .. } => vec![],
+            Ok(x) | Err(x) | Some(x) => vec![x.as_ref()],
+            Int(_) | Float(_) | Str(_) | Bool(_) | Unit | None | Var(_) => vec![],
+        }
+    }
+    for item in &program.items {
+        let (params, body) = match &item.kind {
+            ItemKind::Fn(decl) => (&decl.params, &decl.body),
+            ItemKind::Migrate(decl) => (&decl.func.params, &decl.func.body),
+            _ => continue,
+        };
+        for p in params {
+            if &p.name_span == decl {
+                return named_ty(&p.ty);
+            }
+        }
+        if let Some(found) = in_block(body, decl) {
+            return found;
+        }
+    }
+    None
+}
+
+/// Local bindings (and parameters) visible at `off`: name, span,
+/// is-parameter. Mirrors `resolve_*` scoping: statements starting
+/// after the cursor are not walked, so later bindings — and
+/// bindings in untaken branches — never leak in.
+fn visible_locals(program: &toto_compiler::ast::Program, off: usize) -> Vec<(String, Span, bool)> {
+    for item in &program.items {
+        if !span_contains(&item.span, off) {
+            continue;
+        }
+        let (params, body) = match &item.kind {
+            ItemKind::Fn(decl) => (&decl.params, &decl.body),
+            ItemKind::Migrate(decl) => (&decl.func.params, &decl.func.body),
+            _ => continue,
+        };
+        let mut out = Vec::new();
+        for p in params {
+            out.push((p.name.clone(), p.name_span, true));
+        }
+        collect_visible_block(body, off, &mut out);
+        // Innermost first, then dedupe by name (shadowing wins).
+        out.reverse();
+        let mut seen = HashSet::new();
+        out.retain(|(name, _, _)| seen.insert(name.clone()));
+        out.reverse();
+        return out;
+    }
+    Vec::new()
+}
+
+#[allow(clippy::too_many_lines)]
+fn collect_visible_block(
+    block: &toto_compiler::ast::Block,
+    off: usize,
+    out: &mut Vec<(String, Span, bool)>,
+) {
+    for stmt in &block.stmts {
+        if stmt.span.start as usize > off {
+            break;
+        }
+        match &stmt.node {
+            toto_compiler::ast::StmtKind::Let {
+                name,
+                name_span,
+                ty: _,
+                is_mut: _,
+                value,
+            } => {
+                collect_visible_expr(value, off, out);
+                if !span_contains(&value.span, off) {
+                    out.push((name.clone(), *name_span, false));
+                }
+            }
+            toto_compiler::ast::StmtKind::Assign { target, value } => {
+                match target {
+                    toto_compiler::ast::AssignTarget::Var(..) => {}
+                    toto_compiler::ast::AssignTarget::Field(base, ..)
+                    | toto_compiler::ast::AssignTarget::Index(base, ..) => {
+                        collect_visible_expr(base, off, out);
+                    }
+                }
+                if let toto_compiler::ast::AssignTarget::Index(_, index, _) = target {
+                    collect_visible_expr(index, off, out);
+                }
+                collect_visible_expr(value, off, out);
+            }
+            toto_compiler::ast::StmtKind::Expr(e) | toto_compiler::ast::StmtKind::Return(e) => {
+                collect_visible_expr(e, off, out)
+            }
+            toto_compiler::ast::StmtKind::Break | toto_compiler::ast::StmtKind::Continue => {}
+            toto_compiler::ast::StmtKind::While { cond, body } => {
+                collect_visible_expr(cond, off, out);
+                if span_contains(&body.span, off) {
+                    collect_visible_block(body, off, out);
+                }
+            }
+            toto_compiler::ast::StmtKind::For {
+                name,
+                name_span,
+                iter,
+                body,
+            } => {
+                collect_visible_expr(iter, off, out);
+                if span_contains(&body.span, off) {
+                    out.push((name.clone(), *name_span, false));
+                    collect_visible_block(body, off, out);
+                }
+            }
+            toto_compiler::ast::StmtKind::Spawn { body } => {
+                if span_contains(&body.span, off) {
+                    collect_visible_block(body, off, out);
+                }
+            }
+            toto_compiler::ast::StmtKind::Select { cases, default } => {
+                for case in cases {
+                    match case {
+                        toto_compiler::ast::SelectCase::Recv { name, chan, body } => {
+                            collect_visible_expr(chan, off, out);
+                            if span_contains(&body.span, off) {
+                                if let Some((n, s)) = name {
+                                    out.push((n.clone(), *s, false));
+                                }
+                                collect_visible_block(body, off, out);
+                            }
+                        }
+                        toto_compiler::ast::SelectCase::Send { chan, value, body } => {
+                            collect_visible_expr(chan, off, out);
+                            collect_visible_expr(value, off, out);
+                            if span_contains(&body.span, off) {
+                                collect_visible_block(body, off, out);
+                            }
+                        }
+                    }
+                }
+                if let Some(body) = default
+                    && span_contains(&body.span, off)
+                {
+                    collect_visible_block(body, off, out);
+                }
+            }
+        }
+    }
+    if let Some(tail) = &block.tail
+        && span_contains(&tail.span, off)
+    {
+        collect_visible_expr(tail, off, out);
+    }
+}
+
+fn collect_visible_expr(
+    expr: &toto_compiler::ast::Expr,
+    off: usize,
+    out: &mut Vec<(String, Span, bool)>,
+) {
+    if !span_contains(&expr.span, off) {
+        return;
+    }
+    match &expr.node {
+        toto_compiler::ast::ExprKind::Closure { params, body, .. } => {
+            for p in params {
+                out.push((p.name.clone(), p.name_span, true));
+            }
+            collect_visible_block(body, off, out);
+        }
+        toto_compiler::ast::ExprKind::If {
+            cond,
+            then_b,
+            else_b,
+        } => {
+            collect_visible_expr(cond, off, out);
+            if span_contains(&then_b.span, off) {
+                collect_visible_block(then_b, off, out);
+            }
+            if let Some(else_b) = else_b
+                && span_contains(&else_b.span, off)
+            {
+                collect_visible_block(else_b, off, out);
+            }
+        }
+        toto_compiler::ast::ExprKind::StructLit { fields, .. } => {
+            for (_, value, _) in fields {
+                collect_visible_expr(value, off, out);
+            }
+        }
+        toto_compiler::ast::ExprKind::Call { callee, args } => {
+            collect_visible_expr(callee, off, out);
+            for arg in args {
+                collect_visible_expr(arg, off, out);
+            }
+        }
+        toto_compiler::ast::ExprKind::Array(items) => {
+            for item in items {
+                collect_visible_expr(item, off, out);
+            }
+        }
+        toto_compiler::ast::ExprKind::Range(a, b)
+        | toto_compiler::ast::ExprKind::Binary {
+            left: a, right: b, ..
+        }
+        | toto_compiler::ast::ExprKind::Index { base: a, index: b } => {
+            collect_visible_expr(a, off, out);
+            collect_visible_expr(b, off, out);
+        }
+        toto_compiler::ast::ExprKind::Field { base, .. } => collect_visible_expr(base, off, out),
+        toto_compiler::ast::ExprKind::Unary { expr, .. } => collect_visible_expr(expr, off, out),
+        toto_compiler::ast::ExprKind::Question(inner) => collect_visible_expr(inner, off, out),
+        toto_compiler::ast::ExprKind::Recv { chan } => collect_visible_expr(chan, off, out),
+        toto_compiler::ast::ExprKind::ChanNew { cap, .. } => {
+            if let Some(cap) = cap {
+                collect_visible_expr(cap, off, out);
+            }
+        }
+        toto_compiler::ast::ExprKind::Ok(inner)
+        | toto_compiler::ast::ExprKind::Err(inner)
+        | toto_compiler::ast::ExprKind::Some(inner) => collect_visible_expr(inner, off, out),
+        toto_compiler::ast::ExprKind::Send { chan, value } => {
+            collect_visible_expr(chan, off, out);
+            collect_visible_expr(value, off, out);
+        }
+        toto_compiler::ast::ExprKind::Int(_)
+        | toto_compiler::ast::ExprKind::Float(_)
+        | toto_compiler::ast::ExprKind::Str(_)
+        | toto_compiler::ast::ExprKind::Bool(_)
+        | toto_compiler::ast::ExprKind::Unit
+        | toto_compiler::ast::ExprKind::None
+        | toto_compiler::ast::ExprKind::Var(_) => {}
+    }
+}
+
+/// `textDocument/codeAction`: quick fixes for the open file's
+/// lint findings overlapping the request range. Every fix is
+/// derived from the exact diagnostic the server published: remove
+/// unreachable code (E0501) and unused imports (E0503) delete the
+/// statement line when it stands alone, otherwise just the span;
+/// unused bindings (E0502) are prefixed with `_`. No finding in
+/// range means no actions.
+fn code_actions_at(docs: &HashMap<String, OpenDoc>, params: &J) -> J {
+    let Some(doc) = params
+        .get("textDocument")
+        .and_then(|d| d.get("uri"))
+        .and_then(J::as_str)
+        .and_then(|u| docs.get(u))
+    else {
+        return J::Null;
+    };
+    let (_, start, end) = code_action_range(doc, params);
+    let mut actions = Vec::new();
+    for diag in &doc.lint {
+        let span = diag.span;
+        if span.end as usize <= start || span.start as usize >= end {
+            continue;
+        }
+        let diag_j = diagnostic_json(&doc.text, diag);
+        let edit_for = |s: u32, e: u32, new_text: &str| {
+            let text_edit = J::Obj(vec![
+                ("range".to_string(), range_json(&doc.text, s, e)),
+                ("newText".to_string(), J::Str(new_text.to_string())),
+            ]);
+            let changes = J::Obj(vec![(doc.uri.clone(), J::Arr(vec![text_edit]))]);
+            J::Obj(vec![("changes".to_string(), changes)])
+        };
+        match diag.code {
+            "E0501" => {
+                let (s, e) = line_aware_delete(&doc.text, span);
+                actions.push(J::Obj(vec![
+                    (
+                        "title".to_string(),
+                        J::Str("Remove unreachable code".to_string()),
+                    ),
+                    ("kind".to_string(), J::Str("quickfix".to_string())),
+                    ("diagnostics".to_string(), J::Arr(vec![diag_j])),
+                    ("edit".to_string(), edit_for(s, e, "")),
+                ]));
+            }
+            "E0502" => {
+                let name = doc
+                    .text
+                    .get(span.start as usize..span.end as usize)
+                    .unwrap_or_default();
+                actions.push(J::Obj(vec![
+                    (
+                        "title".to_string(),
+                        J::Str(format!("Mark `{name}` as intentionally unused")),
+                    ),
+                    ("kind".to_string(), J::Str("quickfix".to_string())),
+                    ("diagnostics".to_string(), J::Arr(vec![diag_j])),
+                    (
+                        "edit".to_string(),
+                        edit_for(span.start, span.end, &format!("_{name}")),
+                    ),
+                ]));
+            }
+            "E0503" => {
+                if let Some(stmt) = import_stmt_span(&doc.text, span) {
+                    let (s, e) = line_aware_delete(&doc.text, stmt);
+                    actions.push(J::Obj(vec![
+                        (
+                            "title".to_string(),
+                            J::Str("Remove unused import".to_string()),
+                        ),
+                        ("kind".to_string(), J::Str("quickfix".to_string())),
+                        ("diagnostics".to_string(), J::Arr(vec![diag_j])),
+                        ("edit".to_string(), edit_for(s, e, "")),
+                    ]));
+                }
+            }
+            _ => {}
+        }
+    }
+    J::Arr(actions)
+}
+
+/// Request range for code actions as byte offsets: `params.range`,
+/// with a point `position` fallback. Multi-line ranges cover
+/// through the end of their first line (no fix spans lines).
+/// Out-of-range positions clamp into the start line.
+fn code_action_range(doc: &OpenDoc, params: &J) -> (String, usize, usize) {
+    let (uri, line, character) = doc_position(params);
+    let range = params.get("range");
+    let at = |key: &str| {
+        range
+            .and_then(|r| r.get(key))
+            .and_then(|p| p.get("character"))
+            .and_then(J::as_u64)
+            .unwrap_or(character)
+    };
+    let line_of = |key: &str| {
+        range
+            .and_then(|r| r.get(key))
+            .and_then(|p| p.get("line"))
+            .and_then(J::as_u64)
+            .unwrap_or(line)
+    };
+    let (line_start, line_end) = line_byte_range(&doc.text, line_of("start"));
+    let mut start = position_to_offset(&doc.text, line_of("start"), at("start"));
+    let mut end = if line_of("end") == line_of("start") {
+        position_to_offset(&doc.text, line_of("end"), at("end"))
+    } else {
+        line_end
+    };
+    start = start.clamp(line_start, line_end);
+    end = end.clamp(line_start, line_end).max(start);
+    (uri, start, end)
+}
+
+/// Byte range of one (0-based) line, excluding the newline.
+fn line_byte_range(text: &str, line: u64) -> (usize, usize) {
+    let mut off = 0usize;
+    for (i, part) in text.split('\n').enumerate() {
+        if i as u64 == line {
+            return (off, off + part.len());
+        }
+        off += part.len() + 1;
+    }
+    let end = text.len();
+    (end, end)
+}
+
+/// Expand a span to whole lines when it stands alone on them:
+/// deletion then removes the line, not just the statement text.
+/// Shared-line statements shrink to the span itself.
+fn line_aware_delete(src: &str, span: Span) -> (u32, u32) {
+    let bytes = src.as_bytes();
+    let mut ls = span.start as usize;
+    while ls > 0 && bytes[ls - 1] != b'\n' {
+        ls -= 1;
+    }
+    let mut le = span.end as usize;
+    while le < bytes.len() && bytes[le] != b'\n' {
+        le += 1;
+    }
+    let before_blank = src
+        .get(ls..span.start as usize)
+        .is_none_or(|s| s.trim().is_empty());
+    let after_blank = src
+        .get(span.end as usize..le)
+        .is_none_or(|s| s.trim().is_empty());
+    if before_blank && after_blank {
+        let end = if le < bytes.len() { le + 1 } else { le };
+        (ls as u32, end as u32)
+    } else {
+        (span.start, span.end)
+    }
+}
+
+/// The `import "...";` statement containing an unused-import path.
+fn import_stmt_span(text: &str, path_span: Span) -> Option<Span> {
+    let (tokens, lex_errors) = toto_compiler::lexer::lex(text);
+    if !lex_errors.is_empty() {
+        return None;
+    }
+    let (program, parse_errors) = toto_compiler::parser::parse(tokens, text);
+    if !parse_errors.is_empty() {
+        return None;
+    }
+    program.items.iter().find_map(|item| match &item.kind {
+        toto_compiler::ast::ItemKind::Import(decl)
+            if decl.path_span.start == path_span.start && decl.path_span.end == path_span.end =>
+        {
+            Some(item.span)
+        }
+        _ => None,
+    })
 }
 
 fn doc_position(params: &J) -> (String, u64, u64) {

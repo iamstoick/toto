@@ -324,6 +324,8 @@ pub const LINKED: &[&str] = &[
     // OpenSSL/LibreSSL calls, no retained state, no poller.
     "toto_rt_crypto_sha256",
     "toto_rt_crypto_sha512",
+    // Wave 10: the handshake hash (RFC 6455 section 1.3).
+    "toto_rt_crypto_sha1",
     "toto_rt_crypto_hmac256",
     "toto_rt_crypto_hmac512",
     "toto_rt_crypto_aead_encrypt",
@@ -338,6 +340,10 @@ pub const LINKED: &[&str] = &[
     "toto_rt_crypto_x509_verify",
     "toto_rt_crypto_last_error",
     "toto_rt_crypto_version",
+    // Wave 10 WebSocket framing (unix-only — same gate as
+    // sockets/crypto): payload masking is pure bytes, but the
+    // name rides the same linkage discipline.
+    "toto_rt_ws_mask",
     // Wave 2 Stage 1 TLS (unix-only — same gate as sockets/crypto):
     // handshake upgrades of already-connected TCP fds, record I/O,
     // and teardown, over the system libssl. Sessions are retained
@@ -433,6 +439,7 @@ const POSIX_ONLY: &[&str] = &[
     "toto_rt_net_last_error",
     "toto_rt_crypto_sha256",
     "toto_rt_crypto_sha512",
+    "toto_rt_crypto_sha1",
     "toto_rt_crypto_hmac256",
     "toto_rt_crypto_hmac512",
     "toto_rt_crypto_aead_encrypt",
@@ -447,6 +454,7 @@ const POSIX_ONLY: &[&str] = &[
     "toto_rt_crypto_x509_verify",
     "toto_rt_crypto_last_error",
     "toto_rt_crypto_version",
+    "toto_rt_ws_mask",
     "toto_rt_tls_connect",
     "toto_rt_tls_accept",
     "toto_rt_tls_send",
@@ -1099,6 +1107,20 @@ fn call_inner(
             }
         }
         #[cfg(unix)]
+        "toto_rt_crypto_sha1" => {
+            let buf = bytes_arg(&args[0], span)?;
+            match crate::cryptolib::sha1(&buf) {
+                Ok(out) => {
+                    set_crypto_error(None);
+                    Ok(bytes_value(out))
+                }
+                Err(e) => {
+                    set_crypto_error(Some(e));
+                    Ok(bytes_value(Vec::new()))
+                }
+            }
+        }
+        #[cfg(unix)]
         "toto_rt_crypto_hmac256" => {
             let key = bytes_arg(&args[0], span)?;
             let data = bytes_arg(&args[1], span)?;
@@ -1337,6 +1359,28 @@ fn call_inner(
         "toto_rt_crypto_version" => Ok(Value::Str(std::rc::Rc::new(
             crate::cryptolib::openssl_version(),
         ))),
+        // Wave 10 WebSocket framing (interpreter path): payload
+        // masking is pure bytes (RFC 6455 section 5.3) — no
+        // scheduler to integrate with and none needed. Same
+        // error discipline as the other array ops (payload or an
+        // empty array; the message lands in the call-duration
+        // slot read by `toto_rt_crypto_last_error` — no new
+        // slot for a framing op).
+        #[cfg(unix)]
+        "toto_rt_ws_mask" => {
+            let data = bytes_arg(&args[0], span)?;
+            let key = bytes_arg(&args[1], span)?;
+            match crate::netsys::ws_mask(&data, &key) {
+                Ok(out) => {
+                    set_crypto_error(None);
+                    Ok(bytes_value(out))
+                }
+                Err(e) => {
+                    set_crypto_error(Some(e));
+                    Ok(bytes_value(Vec::new()))
+                }
+            }
+        }
         // Wave 2 Stage 1 TLS (interpreter path: blocking libssl
         // calls — the tree-walker has no scheduler to integrate
         // with, so blocking calls are the reference semantics; the

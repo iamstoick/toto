@@ -1,0 +1,6 @@
+fn main() -> int {
+    spawn {
+        return 1;
+    }
+    return 0;
+}

@@ -56,13 +56,13 @@ fn run() -> Result<string, string> {{
     let n: int = {n};
     let ra = chan<int>(1);
     let ha = chan<int>(1);
-    go {{
+    spawn {{
         worker_a(ra, ha, n);
     }}
     let lena = <-ra;
     let rb = chan<int>(1);
     let hb = chan<int>(1);
-    go {{
+    spawn {{
         worker_b(rb, hb, n);
     }}
     let lenb = <-rb;

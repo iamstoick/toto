@@ -59,7 +59,7 @@ fn main() -> int {
     println(check_open());
     println(run_thread());
     let ch = chan<int>();
-    go {
+    spawn {
         ch <- 7;
     }
     println(c_sleep(1));

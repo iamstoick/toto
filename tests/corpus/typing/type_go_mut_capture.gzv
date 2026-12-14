@@ -1,8 +1,0 @@
-fn main() -> int {
-    let mut x = 1;
-    go {
-        println(x)
-    }
-    x = 2;
-    return 0;
-}

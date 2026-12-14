@@ -85,7 +85,7 @@ fn t() -> Result<bool, string> {
     let fut = ctx_with_deadline(ctx_background(), 60000);
     ctx_set_current(fut)?;
     let ch = chan<int>(1);
-    go {
+    spawn {
         ch <- 7;
     }
     let v: int = <-ch;

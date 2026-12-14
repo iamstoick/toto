@@ -1,0 +1,13 @@
+fn main() -> int {
+    println("hello, toto");
+    let name: string = "world";
+    let mut n: int = 41;
+    n = n + 1;
+    let pi: float = 3.14159;
+    let ok: bool = true;
+    println("hello, " + name);
+    println(n);
+    println(pi);
+    println(ok);
+    return 0;
+}

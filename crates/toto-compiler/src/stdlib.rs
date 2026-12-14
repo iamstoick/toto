@@ -30,6 +30,7 @@ pub const MODULES: &[(&str, &str)] = &[
     std_module!("io"),
     std_module!("fs"),
     std_module!("strings"),
+    std_module!("bytes"),
     std_module!("collections"),
     std_module!("math"),
     std_module!("time"),
@@ -57,6 +58,7 @@ pub const MODULES: &[(&str, &str)] = &[
     std_module!("config"),
     std_module!("secrets"),
     std_module!("trace"),
+    std_module!("ws"),
 ];
 
 /// Embedded source for a canonical `gzv.std/...` path, if known.

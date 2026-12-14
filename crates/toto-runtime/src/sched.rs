@@ -57,7 +57,7 @@ pub enum ToSched {
         span: Span,
         scope: ScopeId,
     },
-    /// Native `go` body (Phase 4 JIT): spawn a task running compiled
+    /// Native `spawn` body (Phase 4 JIT): spawn a task running compiled
     /// code. Mirrors `Spawn` but carries a native entry + context
     /// instead of MIR.
     SpawnNative {
@@ -468,7 +468,7 @@ struct Scope {
     failed: Option<Failure>,
 }
 
-/// Scope tree (spec §13.2/§13.4): each `go` runs in a child scope of the
+/// Scope tree (spec §13.2/§13.4): each `spawn` runs in a child scope of the
 /// spawner's scope. A task panic fails its scope (first-panic-wins);
 /// parked tasks in the failed subtree are released with cancellation;
 /// running tasks fail fast at their next park op; completion propagates
@@ -661,6 +661,12 @@ pub struct Shared {
     pub rng: Mutex<Rng>,
     /// TEST-ONLY: mirror of `RuntimeConfig::collect_at_every_safepoint_for_test`.
     pub force_collect_for_test: bool,
+    /// Coverage hit sink (Wave 8): `Some` only when the run was
+    /// started with `RuntimeConfig::coverage`. Cloned (not
+    /// re-created) per `Shared` so every worker records into the
+    /// same table; `None` keeps the executor hot path free of even
+    /// a branch on production runs.
+    pub coverage: Option<std::sync::Arc<std::sync::Mutex<toto_compiler::coverage::CovHits>>>,
     /// Scheduler state (slots, queues, outcomes). Workers take this
     /// lock only for short scheduling decisions, never while running
     /// task code or holding any other lock.
@@ -1290,6 +1296,16 @@ impl Scheduler {
         config: &RuntimeConfig,
     ) -> Self {
         assert!(config.workers >= 1, "at least one worker");
+        // OpenSSL one-time init belongs here, on this thread
+        // (Wave 10 fix): the scheduler is always created on a
+        // large-stack thread (run_checked's dedicated thread,
+        // the dev driver's thread), never on a 64 KiB task
+        // coroutine. First EVP use on a coroutine stack runs
+        // `OPENSSL_init_crypto`'s self-discovery `dlopen`
+        // there, and macOS turns that dyld stack growth into
+        // a SIGBUS guard fault. Best-effort: real failures
+        // still surface per-call through the crypto slot.
+        toto_compiler::cryptolib::ensure_init();
         let threshold = config.gc_threshold_bytes;
         let seed = config.rng_seed;
         let stack_bytes = config.stack_bytes;
@@ -1329,6 +1345,7 @@ impl Scheduler {
             threshold,
             rng: Mutex::new(Rng::new(seed)),
             force_collect_for_test,
+            coverage: config.coverage.clone(),
             sched: Mutex::new(SchedState {
                 slots: Vec::new(),
                 queues: (0..workers).map(|_| VecDeque::new()).collect(),
@@ -1445,7 +1462,7 @@ impl Scheduler {
         let code = Arc::clone(&self.code);
         let shared = Arc::clone(&self.shared);
         // `Initial` owns everything it needs: `Main` is an index and
-        // `GoBody` owns its `Arc<MirBody>` plus capture values, so the
+        // `SpawnBody` owns its `Arc<MirBody>` plus capture values, so the
         // coroutine body is `'static` as corosensei requires. `id` is
         // filled in after the slot exists; the executor learns it from
         // the move closure's copy — see below.
@@ -2849,9 +2866,9 @@ impl Scheduler {
                 let n = self.shared.sched.lock().expect("sched lock").tasks_spawned;
                 let child_task = self.spawn_task(
                     worker,
-                    format!("go-{n}"),
+                    format!("spawn-{n}"),
                     child,
-                    Initial::GoBody {
+                    Initial::SpawnBody {
                         body,
                         blocks,
                         captures,
@@ -2894,7 +2911,7 @@ impl Scheduler {
                 let n = self.shared.sched.lock().expect("sched lock").tasks_spawned;
                 let child_task = self.spawn_task(
                     worker,
-                    format!("go-{n}"),
+                    format!("spawn-{n}"),
                     child,
                     Initial::Native { entry, ctx },
                     span,

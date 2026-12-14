@@ -121,6 +121,25 @@ const AI_ADDR_WORD: usize = 4;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const AI_ADDR_WORD: usize = 3;
 
+/// WebSocket payload masking, RFC 6455 section 5.3 (Wave 10):
+/// each payload byte XOR the 4-byte key cyclically. Pure bytes,
+/// no I/O, no platform gate — shared by the interpreter and
+/// the executor dispatch (the language has no bitwise XOR, so
+/// this cannot be written in toto itself). Each frame carries
+/// its own key applied from its own start, so callers mask one
+/// frame per call. A key of any other length is a loud error
+/// (the stdlib wrapper validates first; this is the backstop).
+pub fn ws_mask(data: &[u8], key: &[u8]) -> Result<Vec<u8>, String> {
+    if key.len() != 4 {
+        return Err(format!("ws: mask key must be 4 bytes, got {}", key.len()));
+    }
+    Ok(data
+        .iter()
+        .enumerate()
+        .map(|(i, b)| b ^ key[i % 4])
+        .collect())
+}
+
 /// sockaddr via `getaddrinfo` with `AI_NUMERICHOST` — parsing only,
 /// never DNS, never blocking. Returns the raw sockaddr bytes + len.
 pub fn parse_numeric_host(host: &str, port: u16) -> Result<(Vec<u8>, u32), String> {

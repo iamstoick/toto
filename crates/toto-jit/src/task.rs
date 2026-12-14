@@ -63,7 +63,7 @@ pub struct JitTaskCtx {
     /// the task-context pointer, returns the result word (ignored
     /// when `failed` is set).
     pub entry: usize,
-    /// Go-body capture words (plain words; the body decodes them by
+    /// Spawn-body capture words (plain words; the body decodes them by
     /// its static capture types). Empty for `main`.
     pub captures: Vec<u64>,
     /// Root trace frame + result shape (the runner/spawner knows
@@ -2605,7 +2605,7 @@ pub unsafe extern "C" fn task_chan_make(
     }
 }
 
-/// Spawn a `go` task (reserved `toto_spawn`): `body` is the
+/// Spawn a `spawn` task (reserved `toto_spawn`): `body` is the
 /// compiled-body id, `(caps_ptr, ncaps)` addresses `(tag, word)`
 /// pairs. Never blocks. Capture handles are pushed permanently to
 /// this task's shadow slot: the child may not run (and publish its

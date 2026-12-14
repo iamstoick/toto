@@ -988,7 +988,11 @@ impl<R: RestartPolicy> DevDriver<R> {
         number: u64,
         seed: Option<PreservingSeed>,
     ) -> RebuildOutcome {
-        match next.spawn(self.config, heap, self.module_table.clone(), seed) {
+        // `RuntimeConfig` stopped being `Copy` in Wave 8 (the
+        // coverage sink is an `Arc`): cloning here shares the sink
+        // rather than moving it, which is exactly the semantics a
+        // coverage run needs across generations.
+        match next.spawn(self.config.clone(), heap, self.module_table.clone(), seed) {
             Ok((run, shared)) => {
                 self.current_shared = Some(shared);
                 self.current = Some(ActiveGeneration {
@@ -1176,6 +1180,8 @@ mod retain_proofs {
             collect_at_every_safepoint_for_test: false,
             workers: 1,
             blocking_pool_threads: 2,
+            // No coverage sink on dev-driver test paths (Wave 8).
+            coverage: None,
         }
     }
 
@@ -1789,9 +1795,9 @@ mod preserve_proofs {
     #[test]
     fn channel_state_moves_whole_e2e() {
         let mut drv = test_driver();
-        let gen1 = "state {\n    ch: chan<int>;\n    count: int = 0;\n}\nfn main() -> int {\n    go {\n        ch <- 1;\n    }\n    count = <-ch;\n    println(count);\n    return 0;\n}\n";
-        let gen2 = "state {\n    ch: chan<int>;\n    count: int = 0;\n}\nfn main() -> int {\n    go {\n        ch <- 2;\n    }\n    count = <-ch;\n    println(count);\n    return 0;\n}\n";
-        let gen3 = "state {\n    ch: chan<int>;\n    count: int = 0;\n}\nfn main() -> int {\n    go {\n        ch <- 3;\n    }\n    count = <-ch;\n    println(count + 0);\n    return 0;\n}\n";
+        let gen1 = "state {\n    ch: chan<int>;\n    count: int = 0;\n}\nfn main() -> int {\n    spawn {\n        ch <- 1;\n    }\n    count = <-ch;\n    println(count);\n    return 0;\n}\n";
+        let gen2 = "state {\n    ch: chan<int>;\n    count: int = 0;\n}\nfn main() -> int {\n    spawn {\n        ch <- 2;\n    }\n    count = <-ch;\n    println(count);\n    return 0;\n}\n";
+        let gen3 = "state {\n    ch: chan<int>;\n    count: int = 0;\n}\nfn main() -> int {\n    spawn {\n        ch <- 3;\n    }\n    count = <-ch;\n    println(count + 0);\n    return 0;\n}\n";
         spawn_first(&mut drv, gen1, "gen1 chan");
         let (ended, _) = rebuilt(&mut drv, gen2, &[], "gen2 chan");
         assert_eq!(ended_stdout(&ended, "gen1"), b"1\n");

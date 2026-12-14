@@ -14,16 +14,16 @@ fn part(lo: int, hi: int) -> int {
 
 fn main() -> int {
     let ch = chan<int>();
-    go {
+    spawn {
         ch <- part(0, 250000)
     }
-    go {
+    spawn {
         ch <- part(250000, 500000)
     }
-    go {
+    spawn {
         ch <- part(500000, 750000)
     }
-    go {
+    spawn {
         ch <- part(750000, 1000000)
     }
     let total = <-ch + <-ch + <-ch + <-ch;

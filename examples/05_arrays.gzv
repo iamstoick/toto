@@ -1,0 +1,24 @@
+import "gzv.std/collections.gzv";
+
+fn main() -> int {
+    let mut xs: Array<int> = [3, 1, 2];
+    push(xs, 4);
+    println(len(xs));
+    println(xs[0]);
+    let s = sort_ints(xs);
+    println(s);
+    let evens = filter_ints(xs, fn(x: int) -> bool {
+        return x % 2 == 0;
+    });
+    println(evens);
+    let total = fold_ints(xs, 0, fn(a: int, b: int) -> int {
+        return a + b;
+    });
+    println(total);
+    let mut sum: int = 0;
+    for i in 0 .. len(xs) {
+        sum = sum + xs[i];
+    }
+    println(sum);
+    return 0;
+}

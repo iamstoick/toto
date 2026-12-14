@@ -56,11 +56,30 @@ pub(crate) fn dep_dirs(entries: &[DepEntry]) -> Vec<String> {
 }
 
 /// Lexical root-escape check for a loader-resolved display path:
-/// absolute paths and any `..` segment escape the project root
-/// (`normalize` only emits a leading `..` when the import climbs
-/// above the root, so presence is the escape signal).
+/// a `..` segment escapes the anchored tree (`normalize` only emits
+/// one when the import climbs above the entry tree, so presence is
+/// the escape signal). Absolute paths are NOT rejected here — the
+/// symlink-aware canonical check below decides those (an absolute
+/// path under the anchor is legitimate: absolute entry trees and
+/// dependency directories).
 fn path_escapes_root(p: &str) -> bool {
-    std::path::Path::new(p).is_absolute() || p.split('/').any(|c| c == "..")
+    !std::path::Path::new(p).is_absolute() && p.split('/').any(|c| c == "..")
+}
+
+/// Anchor for single-file flows (`run`/`lint`/`coverage` on an
+/// explicit path): the named file's own directory when the path is
+/// absolute, else the working directory. Reads of that file's
+/// imports then stay contained in the tree the user named, instead
+/// of being judged against an unrelated cwd.
+pub(crate) fn file_anchor(cwd: &Path, path: &str) -> std::path::PathBuf {
+    let p = std::path::Path::new(path);
+    if p.is_absolute() {
+        p.parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| cwd.to_path_buf())
+    } else {
+        cwd.to_path_buf()
+    }
 }
 
 /// Read one resolved import path: embedded `gzv.std` sources first
@@ -70,11 +89,11 @@ fn path_escapes_root(p: &str) -> bool {
 ///
 /// `dep_dirs` are the resolved dependency directories (absolute
 /// package-cache paths): files under them are trusted package
-/// content and skip the project-root containment check. Every
-/// other path must stay under `root` (lexical `..`/absolute
-/// rejection plus a symlink-aware canonical prefix check).
-/// Rejections return `None` so the loader reports its normal
-/// `E0401` missing-import diagnostic.
+/// content and skip the containment check. Every other path must
+/// stay under `root`: relative `..` escapes are rejected
+/// lexically, and everything else needs a symlink-aware canonical
+/// prefix check. Rejections return `None` so the loader reports
+/// its normal `E0401` missing-import diagnostic.
 pub(crate) fn read_source(root: &Path, p: &str, dep_dirs: &[String]) -> Option<String> {
     if let Some(src) = toto_compiler::stdlib::get(p) {
         return Some(src.to_string());
@@ -782,9 +801,16 @@ mod tests {
 
     #[test]
     fn lexical_escapes_are_rejected() {
-        assert!(path_escapes_root("/etc/passwd"));
         assert!(path_escapes_root("../secret.gzv"));
         assert!(path_escapes_root("sub/../../secret.gzv"));
+    }
+
+    #[test]
+    fn absolute_paths_defer_to_canonical_check() {
+        // Absolute paths are decided by the canonical prefix
+        // check (under-anchor is legitimate), not lexically.
+        assert!(!path_escapes_root("/etc/passwd"));
+        assert!(!path_escapes_root("/proj/lib.gzv"));
     }
 
     #[test]

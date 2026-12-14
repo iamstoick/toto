@@ -2,7 +2,7 @@ fn main() -> int {
     let a = chan<int>(1);
     let b = chan<int>();
     a <- 1;
-    go {
+    spawn {
         b <- 2
     }
     select {

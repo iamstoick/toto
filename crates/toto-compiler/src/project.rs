@@ -127,7 +127,13 @@ pub fn load_and_check(
             items.push(item);
         }
     }
-    let merged = Program { items };
+    // Merged programs have no single module doc (each file keeps
+    // its own `Program.doc` in `self.programs`); per-module tools
+    // like `toto doc` read files individually.
+    let merged = Program {
+        items,
+        doc: Vec::new(),
+    };
     let (checked, pairs) = check_with_files(&merged);
     if !pairs.is_empty() {
         let by_display: HashMap<&str, usize> = loader
@@ -259,6 +265,38 @@ fn plain_resolve(importer_display: &str, import: &str) -> String {
     normalize(&joined.to_string_lossy())
 }
 
+/// Resolve one import to the display path the loader would file it
+/// under, or `None` when it would not load (missing file, ambiguous
+/// dependency). Lint-only helper: Tier B maps each listed import to
+/// its file with the exact loader semantics (dep rule with the plain
+/// fallback, Amendment-1 ambiguity, no canonicalization). A `None`
+/// result means "assume used", never a finding.
+pub fn resolve_import_display(
+    importer_display: &str,
+    import: &str,
+    read: &dyn Fn(&str) -> Option<String>,
+    deps: &[DepEntry],
+) -> Option<String> {
+    match resolve(importer_display, import, deps) {
+        Resolution::Dep { dir, rest } => {
+            let dep_path = normalize(&format!("{dir}/{rest}"));
+            if read(&dep_path).is_none() {
+                let plain = plain_resolve(importer_display, import);
+                return read(&plain).and(option_display(&plain));
+            }
+            if read(&normalize(import)).is_some() {
+                return None;
+            }
+            Some(dep_path)
+        }
+        Resolution::Plain(resolved) => read(&resolved).and(option_display(&resolved)),
+    }
+}
+
+fn option_display(resolved: &str) -> Option<String> {
+    Some(display(resolved))
+}
+
 /// Display a resolved path: relative to the working directory when it
 /// sits under it, else the resolved path as-is.
 fn display(resolved: &str) -> String {
@@ -329,7 +367,10 @@ impl<'a> Loader<'a> {
     fn push_file(&mut self, path: String, src: String) {
         self.files.push(ProjectFile { path, src });
         // Placeholder; replaced by `parse_current`.
-        self.programs.push(Program { items: Vec::new() });
+        self.programs.push(Program {
+            items: Vec::new(),
+            doc: Vec::new(),
+        });
         self.diags.push(Vec::new());
     }
 

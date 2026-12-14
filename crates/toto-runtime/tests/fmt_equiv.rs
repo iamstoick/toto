@@ -31,6 +31,8 @@ fn pressure_config() -> RuntimeConfig {
         collect_at_every_safepoint_for_test: true,
         workers: 1,
         blocking_pool_threads: 2,
+        // No coverage sink on pressure paths (Wave 8).
+        coverage: None,
     }
 }
 
@@ -145,8 +147,8 @@ const POSITIVES: &[&str] = &[
     "conc05_moved_struct",
     "conc06_fanout",
     "conc07_zero_values",
-    "conc08_go_early_return",
-    "conc09_nested_go",
+    "conc08_spawn_early_return",
+    "conc09_nested_spawn",
     "conc10_select_send",
     "conc11_chan_of_chan",
     "conc19_chan_eq",

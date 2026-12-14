@@ -1,0 +1,19 @@
+struct Point { x: int, y: int }
+
+struct Circle { center: Point, radius: int }
+
+fn origin() -> Point {
+    return Point { x: 0, y: 0 };
+}
+
+fn main() -> int {
+    let p = Point { x: 3, y: 4 };
+    println(p.x + p.y);
+    let c = Circle { center: origin(), radius: 10 };
+    println(c.center.x);
+    println(c.radius);
+    let pts: Array<Point> = [Point { x: 1, y: 1 }, origin()];
+    println(len(pts));
+    println(pts[1].y);
+    return 0;
+}

@@ -153,7 +153,7 @@ impl OptLevel {
 pub(crate) enum BodyKind {
     TopLevel,
     Closure,
-    Go,
+    Spawn,
 }
 
 /// Borrowed body shape shared by top-level functions and nested
@@ -491,7 +491,7 @@ impl Jit {
             for (id, kind, body) in &pending {
                 let nparams = match kind {
                     BodyKind::Closure => body.params.len() + 1,
-                    BodyKind::Go => 0,
+                    BodyKind::Spawn => 0,
                     BodyKind::TopLevel => {
                         return Err(SubsetError {
                             func: body_fn_name(*id),
@@ -551,7 +551,7 @@ impl Jit {
         kind: BodyKind,
         body: &MirBody,
     ) -> Result<(), SubsetError> {
-        if self.mode == CodegenMode::Gate && kind == BodyKind::Go {
+        if self.mode == CodegenMode::Gate && kind == BodyKind::Spawn {
             return Err(SubsetError {
                 func: body_fn_name(id),
                 message: String::from("go bodies need a task session (concurrency is task-only)"),
@@ -561,7 +561,7 @@ impl Jit {
         let cl_id = self.funcs[&name];
         let nparams = match kind {
             BodyKind::Closure => body.params.len() + 1,
-            BodyKind::Go => 0,
+            BodyKind::Spawn => 0,
             BodyKind::TopLevel => {
                 return Err(SubsetError {
                     func: name.clone(),
@@ -1065,7 +1065,8 @@ impl<'a> FnCx<'a> {
             | MInstr::StoreField { .. }
             | MInstr::StoreIndex { .. }
             | MInstr::StateSet { .. }
-            | MInstr::Safepoint { .. } => Vec::new(),
+            | MInstr::Safepoint { .. }
+            | MInstr::Cover { .. } => Vec::new(),
         }
     }
 
@@ -1123,7 +1124,8 @@ impl<'a> FnCx<'a> {
             MInstr::Const { .. }
             | MInstr::FuncRef { .. }
             | MInstr::StateGet { .. }
-            | MInstr::Safepoint { .. } => Vec::new(),
+            | MInstr::Safepoint { .. }
+            | MInstr::Cover { .. } => Vec::new(),
         }
     }
 
@@ -1152,7 +1154,7 @@ impl<'a> FnCx<'a> {
         let want = match shape.kind {
             BodyKind::TopLevel => shape.params.len() + 1,
             BodyKind::Closure => shape.params.len() + 2,
-            BodyKind::Go => 1,
+            BodyKind::Spawn => 1,
         };
         if params.len() != want {
             return self.fail(format!(
@@ -1184,7 +1186,7 @@ impl<'a> FnCx<'a> {
                     self.check_silent(sess, b, shape.body_span)?;
                 }
             }
-            BodyKind::Go => {
+            BodyKind::Spawn => {
                 for i in 0..shape.ncaptures {
                     let w = self.call_task_capture(sess, b, i, shape.body_span)?;
                     self.define(b, i, w)?;
@@ -1281,7 +1283,7 @@ impl<'a> FnCx<'a> {
                         BodyKind::Closure => {
                             String::from("closure exited without returning a value")
                         }
-                        BodyKind::Go => {
+                        BodyKind::Spawn => {
                             return self.fail(String::from(
                                 "go body fell off a non-unit return (unreachable)",
                             ));
@@ -2736,6 +2738,10 @@ impl<'a> FnCx<'a> {
                 )?;
                 self.check_silent(sess, b, *span)?;
             }
+            // Coverage markers vanish under JIT/AOT (Wave 8): they
+            // exist only in `lower_for_coverage` output, which the
+            // JIT never sees — this arm is belt and braces.
+            MInstr::Cover { .. } => {}
             MInstr::Safepoint { kind } => {
                 use toto_compiler::mir::SpKind as K;
                 self.publish_all(sess, b)?;
@@ -3182,7 +3188,7 @@ impl<'a> FnCx<'a> {
                         "spawn needs a task session (concurrency is task-only)",
                     ));
                 }
-                let id = sess.alloc_body(BodyKind::Go, Arc::clone(body));
+                let id = sess.alloc_body(BodyKind::Spawn, Arc::clone(body));
                 let slot = Self::stack_slot(b, (captures.len().max(1) * 16) as u32);
                 for (i, c) in captures.iter().enumerate() {
                     let (tag_v, word) = self.tagged_operand(b, *c)?;

@@ -1,6 +1,6 @@
 // stdlib migrate tests: run with `toto test` from stdlib/.
 //
-// Sequential (no `go`): covers the interpreter path over
+// Sequential (no `spawn`): covers the interpreter path over
 // `:memory:` — apply/rollback/failure/irreversible, with the
 // ledger verified at every step (no timing, no server).
 import "gzv.std/db.gzv";

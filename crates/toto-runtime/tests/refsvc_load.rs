@@ -175,13 +175,13 @@ fn run() -> Result<string, string> {
     db_pool_config(dsn, 1, 5000)?;
     db_exec(dsn, "SELECT 1", [])?;
     let h = chan<int>(4);
-    go {
+    spawn {
         waiter(dsn, h);
     }
-    go {
+    spawn {
         burst(dsn, h);
     }
-    go {
+    spawn {
         burst(dsn, h);
     }
     let handle: int = <-h;
@@ -226,10 +226,10 @@ fn run() -> Result<string, string> {
     let dsn = "DBPATH";
     db_pool_config(dsn, 1, 2000)?;
     let out = chan<string>(2);
-    go {
+    spawn {
         worker(dsn, out);
     }
-    go {
+    spawn {
         worker(dsn, out);
     }
     let mut ok: int = 0;

@@ -12,7 +12,7 @@ fn main() -> int {
     let rep = chan<int>(8);
     let csum = chan<int>(3);
     let done = chan<int>();
-    go {
+    spawn {
         let counts: Array<int> = [];
         let mut c = 0;
         while c < 64 {
@@ -37,7 +37,7 @@ fn main() -> int {
         }
         done <- total;
     }
-    go {
+    spawn {
         let id = 0;
         let mut i = 0;
         let mut sum = 0;
@@ -69,7 +69,7 @@ fn main() -> int {
         req <- fin;
         csum <- sum;
     }
-    go {
+    spawn {
         let id = 1;
         let mut i = 0;
         let mut sum = 0;
@@ -101,7 +101,7 @@ fn main() -> int {
         req <- fin;
         csum <- sum;
     }
-    go {
+    spawn {
         let id = 2;
         let mut i = 0;
         let mut sum = 0;

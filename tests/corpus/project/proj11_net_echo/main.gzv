@@ -31,7 +31,7 @@ fn tcp_client(port: int) -> Result<string, string> {
 fn run_tcp() -> Result<string, string> {
     let done = chan<Result<string, string>>(1);
     let listener = net_tcp_listen(48127)?;
-    go {
+    spawn {
         tcp_serve(listener, done);
     }
     let cr = tcp_client(48127)?;
@@ -57,7 +57,7 @@ fn udp_serve(sock: int, out: chan<Result<string, string>>) -> int {
 fn run_udp() -> Result<string, string> {
     let done = chan<Result<string, string>>(1);
     let sock = net_udp_bind(48203)?;
-    go {
+    spawn {
         udp_serve(sock, done);
     }
     let cli = net_udp_bind(48204)?;

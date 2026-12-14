@@ -49,7 +49,7 @@ diagnostics, §3.5):
 
 | Construct | Decided in | Diagnostic names |
 |---|---|---|
-| `go` blocks, channel send/receive (`<-`) | Phase 3 | Phase 3 |
+| `spawn` blocks, channel send/receive (`<-`) | Phase 3 | Phase 3 |
 | `?` operator, `Ok` / `Err` / `Some` / `None` values | Phase 2 | Phase 2 |
 | User-defined generics, traits, `impl` | not in v1 | "not supported in v1" |
 | `unsafe extern` blocks, FFI declarations | Phase 5 | Phase 5 |
@@ -74,7 +74,7 @@ literals and to terminate `//` comments. Statements are terminated by `;`
 
 ```
 fn let mut if else while for in return break continue struct
-true false go chan select defer close unsafe extern match
+true false spawn chan select defer close unsafe extern match
 import mod use pub trait impl const static as loop self
 int float string bool unit Array Map Range Result Option
 Some None Ok Err
@@ -103,7 +103,7 @@ enforced): `snake_case` bindings/functions, `CamelCase` structs.
 ```
 
 The lexer produces the **full v1 token set**, including tokens the core
-parser rejects (`<-`, `?`, `=>`, `chan`, `go`, …). A character outside this
+parser rejects (`<-`, `?`, `=>`, `chan`, `spawn`, …). A character outside this
 set is a lexer error, never a panic. Common cases carry suggestions (§9.3):
 `&` suggests `&&`; `|` suggests `||`; `'` suggests `"`; `#` suggests `//`.
 
@@ -277,7 +277,7 @@ token ("expected `;`"). A block's trailing expression **omits** `;`
 The parser recognizes out-of-subset constructs far enough to reject them by
 name. Minimum required rejections (negative corpus, §9.4):
 
-- `go <block>` and any use of `<-` → "channels and `go` blocks execute in
+- `spawn <block>` and any use of `<-` → "channels and `spawn` blocks execute in
   Phase 3" (code `E0151` / `E0152`). These rejections retire as Phase 3
   enables the constructs; semantics are specified in §13.
 - Postfix `?` (`expr?`) → **retired in Phase 2**: `?` now parses and
@@ -730,7 +730,7 @@ report several independent type errors (at most 16 per file, as in §9.2).
 | `E0311` | duplicate definition (function, struct, parameter, field) |
 | `E0312` | bad or missing `main` |
 | `E0313` | illegal rebinding (`let` reassigned, function assigned) |
-| `E0314` | D3 ownership violation (`go` captures `mut`, use after send-move) |
+| `E0314` | D3 ownership violation (`spawn` captures `mut`, use after send-move) |
 | `E0315` | `close` on a channel with no zero value (`chan`/`fn` element) |
 
 ## 13. Concurrency (Phase 3)
@@ -738,7 +738,7 @@ report several independent type errors (at most 16 per file, as in §9.2).
 Amendment record (2026-11-14, Phase 3 kickoff): the six semantics
 decisions below were specified explicitly by the language owner to
 resolve the Phase 3 spec-silence blocker (channel construction, scopes,
-select, close, cancellation, `go` handles). Each is binding. Points
+select, close, cancellation, `spawn` handles). Each is binding. Points
 marked **[Proposal]** are sub-details neither the PDF nor the owner
 fixed; they follow the Appendix A review process (flagged here, owner
 confirms or corrects — never silent).
@@ -757,7 +757,7 @@ confirms or corrects — never silent).
   channel is full, and on an unbuffered channel until a receiver takes
   the value; receive blocks when the channel is empty. `select` with
   `default` (§13.3) is the non-blocking path.
-- Ownership (D3, brief-mandated): a `go` block that captures a `mut`
+- Ownership (D3, brief-mandated): a `spawn` block that captures a `mut`
   binding by reference is a static error; `ch <- x` where `x` is a `mut`
   binding moves `x` (the sender loses access — any later use is a static
   error). Both are code `E0314` with a message naming the violated rule.
@@ -779,10 +779,10 @@ confirms or corrects — never silent).
 
 ### 13.2 Tasks and scopes
 
-- `go <block>` is a statement yielding `unit`. Completion is observed
+- `spawn <block>` is a statement yielding `unit`. Completion is observed
   through scope waits and channels only; there are no handles and no
   join operation.
-- Every `go` block is a child scope of the scope executing it; `main`
+- Every `spawn` block is a child scope of the scope executing it; `main`
   is the root scope. A scope completes when all its children complete;
   `main` returns (and the process exits) only after all descendants
   complete. Results flow through channels, not return values.
@@ -854,7 +854,7 @@ reinterpreted. Production builds (`toto build`) never hot-reload.
 - Each binding is implicitly mutable program state (no `mut`
   keyword; `mut` is implied). Reassignment follows ordinary
   assignment rules; a local shadowing a state name uses the local
-  (§3.2), and `go` blocks may freely read and write state (shared
+  (§3.2), and `spawn` blocks may freely read and write state (shared
   cells, not `mut` captures — D3's capture rule is untouched).
 - State names share the flat value namespace: a collision with any
   other top-level value name (`fn`, `extern`, another state binding,

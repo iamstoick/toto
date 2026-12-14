@@ -39,6 +39,8 @@ fn mn_config() -> RuntimeConfig {
         collect_at_every_safepoint_for_test: true,
         workers: 4,
         blocking_pool_threads: 2,
+        // No coverage sink on multi-worker paths (Wave 8).
+        coverage: None,
     }
 }
 
@@ -99,8 +101,8 @@ fn mn_exact_race_free_programs() {
         "conc05_moved_struct",
         "conc06_fanout",
         "conc07_zero_values",
-        "conc08_go_early_return",
-        "conc09_nested_go",
+        "conc08_spawn_early_return",
+        "conc09_nested_spawn",
         "conc11_chan_of_chan",
         "conc19_chan_eq",
     ] {
@@ -169,7 +171,7 @@ fn mn_stress_unbuffered_pairing() {
     let mut round = 0;
     while round < 40 {
         for k in 0..8 {
-            go {
+            spawn {
                 ch <- k
             }
         }
