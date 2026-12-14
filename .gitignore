@@ -4,3 +4,9 @@
 **/target/
 report.json
 .mcp-codebase.db*
+# Local development files (never part of the repo).
+.claude/
+.cursor/
+.vscode/
+.mcp.json
+AGENTS.md
