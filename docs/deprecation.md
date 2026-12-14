@@ -1,4 +1,4 @@
-# Deprecation policy (Enterprise Wave 0 — APPROVED 2026-11-19: user approval of the verdict and policy numbers as written)
+# Deprecation policy (Enterprise Wave 0 — verdict APPROVED 2026-11-19; per-section status marked below, PROPOSED sections are not in effect until approved)
 
 ## The rule
 

@@ -1,6 +1,6 @@
-# Support window (Enterprise Wave 0 — APPROVED 2026-11-19: user approval of the verdict and policy numbers as written)
+# Support window (Enterprise Wave 0 — verdict APPROVED 2026-11-19; per-section status below)
 
-## The promise (PROPOSED — user approval required)
+## The promise (PROPOSED — user approval required; not in effect until approved)
 
 - Each **minor release line** (`1.x`) is supported for
   **12 months** after the next minor ships (i.e. N and N−1

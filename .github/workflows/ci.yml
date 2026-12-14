@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
 
+# Least privilege: the gate only checks out code and runs local
+# services; nothing here publishes releases or attestations.
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest

@@ -205,6 +205,11 @@ mod inner {
     /// verifying the server chain against `ca_pem` (Wave 1 trust
     /// model, enforced by the library at handshake time). On success
     /// the session is stored under the fd; the fd stays the handle.
+    ///
+    /// Hostname is NOT verified here (chain only, no SNI) — the
+    /// caller must verify the peer hostname out-of-band before
+    /// trusting a non-loopback connection. Loopback self-talk is
+    /// the supported Stage 1 shape.
     pub fn client_connect(fd: c_int, ca_pem: &str) -> Result<(), String> {
         if fd < 0 {
             return Err("tls handshake: bad file descriptor".to_string());

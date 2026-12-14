@@ -41,15 +41,66 @@ pub(crate) fn project_root_for(dir: &Path) -> Result<(PathBuf, Manifest), ExitCo
     Ok((root, manifest))
 }
 
+/// Dependency directory strings for the containment exemption in
+/// [`read_source`]: the loader addresses package files as
+/// `{dir}/{rest}`, so an exact-prefix match is the same identity
+/// the loader itself uses.
+pub(crate) fn dep_dirs(entries: &[DepEntry]) -> Vec<String> {
+    // Same normal form the loader uses for `dep_path`, so a path
+    // dependency like `../leftpad` (dir stored with `..`) still
+    // prefix-matches its resolved files.
+    entries
+        .iter()
+        .map(|e| toto_compiler::project::normalize(&e.dir))
+        .collect()
+}
+
+/// Lexical root-escape check for a loader-resolved display path:
+/// absolute paths and any `..` segment escape the project root
+/// (`normalize` only emits a leading `..` when the import climbs
+/// above the root, so presence is the escape signal).
+fn path_escapes_root(p: &str) -> bool {
+    std::path::Path::new(p).is_absolute() || p.split('/').any(|c| c == "..")
+}
+
 /// Read one resolved import path: embedded `gzv.std` sources first
 /// (deterministic toolchain behavior from any directory, including
 /// inside built binaries), then disk anchored at `root` (lets stdlib
 /// developers iterate with a local `gzv.std/` overlay directory).
-pub(crate) fn read_source(root: &Path, p: &str) -> Option<String> {
+///
+/// `dep_dirs` are the resolved dependency directories (absolute
+/// package-cache paths): files under them are trusted package
+/// content and skip the project-root containment check. Every
+/// other path must stay under `root` (lexical `..`/absolute
+/// rejection plus a symlink-aware canonical prefix check).
+/// Rejections return `None` so the loader reports its normal
+/// `E0401` missing-import diagnostic.
+pub(crate) fn read_source(root: &Path, p: &str, dep_dirs: &[String]) -> Option<String> {
     if let Some(src) = toto_compiler::stdlib::get(p) {
         return Some(src.to_string());
     }
-    std::fs::read_to_string(root.join(p)).ok()
+    // Root containment: `p` is a loader-resolved display path.
+    // Lexically reject absolute paths and `..` escapes first
+    // (cheap, no I/O), then resolve symlinks on both sides when
+    // the candidate exists and require the target to stay under
+    // the canonical root. Dependency directories are exempt:
+    // they live outside the root by design (package cache).
+    let rel = std::path::Path::new(p);
+    let in_dep_dir = dep_dirs
+        .iter()
+        .any(|d| p == d || p.starts_with(&format!("{d}/")));
+    if !in_dep_dir && path_escapes_root(p) {
+        return None;
+    }
+    let joined = root.join(rel);
+    if !in_dep_dir
+        && let (Ok(c_root), Ok(c_joined)) =
+            (std::fs::canonicalize(root), std::fs::canonicalize(&joined))
+        && !c_joined.starts_with(&c_root)
+    {
+        return None;
+    }
+    std::fs::read_to_string(&joined).ok()
 }
 
 /// Resolve declared dependencies (empty when the manifest has no
@@ -120,10 +171,11 @@ fn load_project(
     let dep_entries = resolve_deps(root, manifest)?;
     // Reads anchor at the project root so `toto build` works from any
     // working directory; displays stay root-relative and stable.
+    let dirs = dep_dirs(&dep_entries);
     match toto_compiler::project::load_and_check(
         &entry_display,
         &src,
-        &|p| read_source(root, p),
+        &|p| read_source(root, p, &dirs),
         &dep_entries,
     ) {
         Ok((project, checked)) => Ok((project, checked, dep_entries)),
@@ -433,7 +485,10 @@ fn is_system_lib(base: &str) -> bool {
 /// Fingerprint key: every input byte codegen and linking consume.
 /// Sources (entry + imports + dependency files, in loader order),
 /// manifest text, lockfile text when present, opt level, and the
-/// toto version. FNV-1a/64, hex (integrity, not crypto).
+/// toto version. FNV-1a/64, hex (local-dev staleness check only,
+/// not crypto: publish integrity comes from the release-pipeline
+/// SHA-256 + Sigstore attestation, and the check-then-build race
+/// is accepted for local builds).
 fn build_fingerprint(
     root: &Path,
     release: bool,
@@ -646,10 +701,11 @@ pub fn test_all() -> ExitCode {
             .unwrap_or(case.as_path())
             .to_string_lossy()
             .into_owned();
+        let dirs = dep_dirs(&dep_entries);
         let loaded = toto_compiler::project::load_and_check(
             &display,
             &src,
-            &|p| read_source(&root, p),
+            &|p| read_source(&root, p, &dirs),
             &dep_entries,
         );
         let (project, checked) = match loaded {
@@ -717,5 +773,31 @@ pub(crate) fn run_loaded(
             let err = toto_compiler::render_panic_multi(&diag, &trace, project);
             (1, stdout, err)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lexical_escapes_are_rejected() {
+        assert!(path_escapes_root("/etc/passwd"));
+        assert!(path_escapes_root("../secret.gzv"));
+        assert!(path_escapes_root("sub/../../secret.gzv"));
+    }
+
+    #[test]
+    fn normal_project_paths_are_kept() {
+        assert!(!path_escapes_root("main.gzv"));
+        assert!(!path_escapes_root("lib/shared.gzv"));
+        assert!(!path_escapes_root("gzv.std/json"));
+    }
+
+    #[test]
+    fn dot_segments_are_not_escapes() {
+        // `./` and interior `.` stay under the root.
+        assert!(!path_escapes_root("./main.gzv"));
+        assert!(!path_escapes_root("lib/./shared.gzv"));
     }
 }

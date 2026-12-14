@@ -72,6 +72,48 @@ fn missing_import_is_e0401_at_the_import() {
 }
 
 #[test]
+fn escape_import_is_e0401_without_reading() {
+    // `../evil.gzv` climbs above the entry tree: the loader must
+    // refuse it before calling `read` (the map even contains the
+    // target — reachability must still fail).
+    let err = load(
+        "main.gzv",
+        &[
+            (
+                "main.gzv",
+                "import \"../evil.gzv\";\nfn main() -> int {\n    return 0;\n}\n",
+            ),
+            ("../evil.gzv", "pub fn evil() -> int {\n    return 1;\n}\n"),
+        ],
+    )
+    .expect_err("escape fails");
+    let codes: Vec<&str> = err
+        .errors
+        .iter()
+        .flat_map(|f| f.diags.iter().map(|d| d.code))
+        .collect();
+    assert_eq!(codes, vec!["E0401"]);
+    assert!(
+        err.errors[0].diags[0].message.contains("escapes"),
+        "unexpected message: {}",
+        err.errors[0].diags[0].message
+    );
+}
+
+#[test]
+fn absolute_import_is_e0401() {
+    let err = load(
+        "main.gzv",
+        &[(
+            "main.gzv",
+            "import \"/etc/passwd\";\nfn main() -> int {\n    return 0;\n}\n",
+        )],
+    )
+    .expect_err("absolute import fails");
+    assert_eq!(err.errors[0].diags[0].code, "E0401");
+}
+
+#[test]
 fn circular_import_is_e0402() {
     let err = load(
         "a.gzv",

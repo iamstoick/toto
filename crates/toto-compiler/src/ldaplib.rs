@@ -163,9 +163,33 @@ mod inner {
         ))
     }
 
+    /// Whether a plaintext `ldap://` simple bind may proceed
+    /// against `host`: loopback always, otherwise only with the
+    /// explicit test opt-in (`TOTO_ALLOW_PLAINTEXT_LDAP=1`).
+    fn plaintext_host_allowed(host: &str) -> bool {
+        if matches!(host, "127.0.0.1" | "::1" | "localhost") {
+            return true;
+        }
+        std::env::var("TOTO_ALLOW_PLAINTEXT_LDAP")
+            .map(|v| v == "1")
+            .unwrap_or(false)
+    }
+
     /// Connect + simple bind. Returns the live handle (single
     /// owner — the calling pool job closes it on every path).
+    ///
+    /// Plaintext guard: `ldap://` simple bind sends the password
+    /// in cleartext, so non-loopback hosts are refused unless the
+    /// operator opts in with `TOTO_ALLOW_PLAINTEXT_LDAP=1`
+    /// (test-only). Loopback (`127.0.0.1`, `::1`, `localhost`)
+    /// stays working for the seeded interop suite.
     fn connect(host: &str, port: u16, bind_dn: &str, password: &str) -> Result<*mut Ldap, String> {
+        if !plaintext_host_allowed(host) {
+            return Err(
+                "ldap refused: plaintext simple bind to a non-loopback host; use LDAPS/a TLS tunnel or set TOTO_ALLOW_PLAINTEXT_LDAP=1 for test fixtures"
+                    .to_string(),
+            );
+        }
         let uri = CString::new(format!("ldap://{host}:{port}"))
             .map_err(|_| "bad ldap uri (NUL byte)".to_string())?;
         let dn = CString::new(bind_dn).map_err(|_| "bad ldap bind DN (NUL byte)".to_string())?;
@@ -178,6 +202,10 @@ mod inner {
         }
         // LDAPv3 (the library defaults to v2, which servers
         // reject with a protocol error).
+        // NOTE: `dn`/`pw` are dropped on every path below and
+        // never logged; full zeroization (`zeroize` crate) is a
+        // follow-up — the process-memory window is accepted for
+        // test/loopback use.
         let ver: c_int = VERSION3;
         // SAFETY: `ld` is live; `ver` outlives the call.
         let r = unsafe {
@@ -347,5 +375,29 @@ mod inner {
         })();
         close(ld);
         r
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::plaintext_host_allowed;
+
+        #[test]
+        fn loopback_hosts_are_always_allowed() {
+            for host in ["127.0.0.1", "::1", "localhost"] {
+                assert!(plaintext_host_allowed(host), "{host}");
+            }
+        }
+
+        #[test]
+        fn remote_hosts_are_refused_without_opt_in() {
+            // The guard reads the process environment, so this
+            // test clears the opt-in var before asserting.
+            // SAFETY: no other test in this binary touches this
+            // var, and the harness keeps this test's body
+            // single-threaded with respect to it.
+            unsafe { std::env::remove_var("TOTO_ALLOW_PLAINTEXT_LDAP") };
+            assert!(!plaintext_host_allowed("ldap.example.com"));
+            assert!(!plaintext_host_allowed("10.0.0.5"));
+        }
     }
 }

@@ -346,10 +346,11 @@ fn run_file(path: &str, workers: usize) -> ExitCode {
         Ok(d) => d,
         Err(code) => return code,
     };
+    let dep_dirs: Vec<String> = build_cmd::dep_dirs(&dep_entries);
     let (project, checked) = match toto_compiler::project::load_and_check(
         path,
         &src,
-        &|p| build_cmd::read_source(&cwd, p),
+        &|p| build_cmd::read_source(&cwd, p, &dep_dirs),
         &dep_entries,
     ) {
         Ok(loaded) => loaded,

@@ -1,5 +1,11 @@
 # Toto package manager (v1, local-only)
 
+> Status note: the v1 parser accepts `[project]` (name/version/entry)
+> plus optional `[dependencies]` (see `docs/project.md` and
+> `crates/toto-cli/src/manifest.rs`). The `[package]` table below is
+> the planned publish shape and is NOT parsed yet; `wordfreq` and all
+> v1 projects use `[project]`.
+
 No public registry. No remote publish. Everything below works
 offline once packages are in the local cache.
 

@@ -14,7 +14,7 @@
 > bundled FFI closure under classic RPATH (fully-static musl
 > is a named follow-up).
 > See [Wave 4 report](docs/phases/enterprise-wave-4-operations.md).
-> Roadmap: [Implementation Roadmap v2.5](docs/) (D1–D8 + ratified decisions; Enterprise Track gated waves).
+> Roadmap: [Implementation Roadmap v2.5](docs/README.md) (D1–D8 + ratified decisions; Enterprise Track gated waves).
 
 > Enterprise Wave 3 (data and identity) complete —
 > ACCEPTED-WITH-FLAGS: database drivers (Postgres/MySQL/SQLite)
@@ -28,7 +28,7 @@
 > envelope for concurrent TLS load; SAML without XML-DSig
 > verification; cloud secret stores seam-only (Vault is live).
 > See [Wave 3 report](docs/phases/enterprise-wave-3-data-identity.md).
-> Roadmap: [Implementation Roadmap v2.5](docs/) (D1–D8 + ratified decisions; Enterprise Track gated waves).
+> Roadmap: [Implementation Roadmap v2.5](docs/README.md) (D1–D8 + ratified decisions; Enterprise Track gated waves).
 
 > Enterprise Wave 2 (services, HTTP, logging, metrics) complete —
 > ACCEPTED-WITH-FLAGS: TLS + HTTP/1.1 framework + structured logging
@@ -41,7 +41,7 @@
 > accepted (hand-written spec-text checker, no reference Prometheus
 > parser offline).
 > See [Wave 2 report](docs/phases/enterprise-wave-2-services-http-logging-metrics.md).
-> Roadmap: [Implementation Roadmap v2.5](docs/) (D1–D8 + ratified decisions; Enterprise Track gated waves).
+> Roadmap: [Implementation Roadmap v2.5](docs/README.md) (D1–D8 + ratified decisions; Enterprise Track gated waves).
 
 > Enterprise Wave 1 (networking substrate, crypto, context) complete —
 > ACCEPTED-WITH-FLAGS: networking substrate + crypto shipped, context
@@ -50,7 +50,7 @@
 > Gate green (62 result lines, 225 tests, 0 failed).
 > See [Wave 1 report](docs/phases/enterprise-wave-1-networking-crypto-context.md).
 > ADR-009 and spec §17 approved by the user 2026-11-21.
-> Roadmap: [Implementation Roadmap v2.5](docs/) (D1–D8 + ratified decisions; Enterprise Track gated waves).
+> Roadmap: [Implementation Roadmap v2.5](docs/README.md) (D1–D8 + ratified decisions; Enterprise Track gated waves).
 
 > Enterprise Wave 0 (production foundations) complete —
 > CONDITIONAL: Linux x86_64 + macOS ARM64 + Linux ARM64
@@ -59,7 +59,7 @@
 > signing/SBOM pipeline in place.
 > Gate green (61 result lines, 224 tests, 0 failed).
 > See [Wave 0 report](docs/phases/enterprise-wave-0-production-foundations.md).
-> Roadmap: [Implementation Roadmap v2.5](docs/) (D1–D8 + ratified decisions; Enterprise Track gated waves).
+> Roadmap: [Implementation Roadmap v2.5](docs/README.md) (D1–D8 + ratified decisions; Enterprise Track gated waves).
 
 ## Policies (Enterprise Wave 0 — approved 2026-11-19)
 
@@ -101,8 +101,9 @@
 
 ## Toolchain
 
-- Latest stable Rust. Recorded: **rustc 1.100.0** (`stable-x86_64-unknown-linux-gnu`).
+- Pinned via `rust-toolchain.toml`: **1.100.0** with `rustfmt` + `clippy`.
 - Workspace edition: **2024**.
+- The gate runs `cargo --locked` (matches the release pipeline).
 - Spike 1 uses **zero external dependencies** (std only); see the spike
   report for the context-switching crate comparison.
 

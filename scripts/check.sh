@@ -13,15 +13,20 @@ if ! command -v cargo >/dev/null 2>&1; then
     done
 fi
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
 # --nocapture: test stdout (notably the JIT compile-time table) is
 # preserved in CI logs for the phase report.
-cargo test --workspace -- --nocapture
+cargo test --locked --workspace -- --nocapture
 # stdlib suite: the toolchain's own test project must stay green.
 # (`toto test` exits 1 on any failure; `set -eu` fails the gate.)
-cargo build -p toto-cli
+cargo build --locked -p toto-cli
 (cd stdlib && ../target/debug/toto test)
 # wordfreq sample app (Phase 5, Stage 5): project tests green, and
 # the built executable matches the interpreter byte-for-byte.
 (cd apps/wordfreq && ../../target/debug/toto test)
-(cd apps/wordfreq && ../../target/debug/toto run main.gzv > /tmp/wordfreq_interp.out && ../../target/debug/toto build >/dev/null && rm -f report.json && ./target/wordfreq > /tmp/wordfreq_built.out && cmp /tmp/wordfreq_interp.out /tmp/wordfreq_built.out && rm -f report.json)
+# NOTE: `toto build` writes `report.json` next to the project; the
+# gate removes it so the tree stays clean (it is gitignored).
+# Outputs go to a fresh mktemp dir so parallel gate runs cannot collide.
+tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/wordfreq_cmp.XXXXXX")
+(cd apps/wordfreq && ../../target/debug/toto run main.gzv > "$tmpdir/interp.out" && ../../target/debug/toto build >/dev/null && rm -f report.json && ./target/wordfreq > "$tmpdir/built.out" && cmp "$tmpdir/interp.out" "$tmpdir/built.out" && rm -f report.json)
+rm -rf "$tmpdir"

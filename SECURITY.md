@@ -1,4 +1,16 @@
-# Security policy (Enterprise Wave 0 — APPROVED 2026-11-19: user approval of the verdict and policy numbers as written; disclosure process live)
+# Security policy (Enterprise Wave 0 — verdict APPROVED 2026-11-19; disclosure process live; §Handling step 5 timelines are PROPOSED, not in effect until approved)
+
+## Threat model (scope of trust)
+
+Toto programs run with the invoking user's process privileges:
+`unsafe` FFI trampolines execute native code in-process and JIT
+output is not sandboxed. Do NOT run untrusted `.gzv` programs or
+untrusted packages. Network surfaces (`net`, `tls`, `db`, `ldap`,
+`oidc`) enforce the guards documented in their modules (loopback
+defaults, plaintext refusal, chain verification); hostname
+verification for non-loopback TLS and LDAPS migration are tracked
+follow-ups, so treat non-loopback peers as untrusted until those
+land.
 
 ## Where to report
 

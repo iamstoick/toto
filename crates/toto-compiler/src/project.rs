@@ -169,7 +169,11 @@ pub fn load_and_check(
 /// Lexically normalize a path string (resolve `.`/`..`, drop redundant
 /// separators). Purely lexical: no filesystem access, identical for
 /// disk and embedded loads.
-fn normalize(path: &str) -> String {
+///
+/// Public so hosts (CLI read callbacks) can put externally supplied
+/// directories (e.g. package dirs, which may contain `..`) into the
+/// same normal form the loader uses for its own identities.
+pub fn normalize(path: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut absolute = false;
     let mut prefix: Option<String> = None;
@@ -422,6 +426,20 @@ impl<'a> Loader<'a> {
     }
 
     fn load_plain_import(&mut self, importer: usize, path: &str, path_span: Span, resolved: &str) {
+        // Containment for every read backend (disk, LSP buffer,
+        // in-memory): absolute import literals and plain resolutions
+        // that climb above the entry tree (`..`-leading) never reach
+        // the read callback — they fail as `E0401` like a missing
+        // file. Dependency imports bypass this (separate path).
+        if Path::new(path).is_absolute() || resolved.split('/').any(|c| c == "..") {
+            self.diags[importer].push(Diag::new(
+                "E0401",
+                format!("cannot resolve `import \"{path}\"`: path escapes the project"),
+                path_span,
+                None,
+            ));
+            return;
+        }
         if self.stack.contains(&resolved.to_string()) {
             self.diags[importer].push(Diag::new(
                 "E0402",
