@@ -14,7 +14,14 @@ Status: shipped on `main`, every gate green in CI.
 
 ### Install and run your first program
 
-You need a stable Rust toolchain ([rustup](https://rustup.rs)).
+You need a stable Rust toolchain ([rustup](https://rustup.rs)) —
+`rust-toolchain.toml` pins the exact version, so rustup selects
+it automatically. You also need the system database and directory
+client libraries the binary links against (Debian/Ubuntu):
+
+```sh
+sudo apt install libpq-dev libsqlite3-dev default-libmysqlclient-dev libldap2-dev ldap-utils
+```
 
 ```sh
 git clone https://github.com/iamstoick/toto.git && cd toto
@@ -167,9 +174,9 @@ to beat.
 
 This is exactly what CI runs on Linux x86_64
 ([ci.yml](.github/workflows/ci.yml)): `cargo fmt --check`,
-`cargo clippy --workspace --all-targets -- -D warnings`
+`cargo clippy --locked --workspace --all-targets -- -D warnings`
 (the config, not a default — run that exact line),
-`cargo test --workspace`, the stdlib suite, Tier-A/B lint
+`cargo test --locked --workspace`, the stdlib suite, Tier-A/B lint
 over the repo's own programs, coverage and registry gates,
 the `toto doc` surface check, and the wordfreq
 interpreter-vs-built proof. macOS and Linux ARM64 probes
