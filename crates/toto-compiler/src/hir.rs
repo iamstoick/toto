@@ -42,6 +42,7 @@ pub enum Ty {
 }
 
 impl Ty {
+    /// Whether values of this type live inline (no heap allocation).
     pub fn is_value_type(&self) -> bool {
         !matches!(self, Ty::Fn(_, _))
     }

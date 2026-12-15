@@ -32,9 +32,12 @@ pub mod parser;
 pub mod project;
 pub mod span;
 pub mod stdlib;
+pub mod strcodec;
 #[cfg(unix)]
 pub mod tlslib;
 pub mod token;
+#[cfg(target_os = "linux")]
+pub mod xinput;
 
 use std::collections::HashMap;
 

@@ -74,18 +74,21 @@ pub struct ChannelTable {
 }
 
 impl ChannelTable {
+    /// Empty channel table.
     pub fn new() -> Self {
         Self {
             channels: Vec::new(),
         }
     }
 
+    /// Allocate a channel of element type `elem` with buffer capacity `cap`.
     pub fn create(&mut self, elem: Ty, cap: usize) -> ChannelId {
         let id = self.channels.len();
         self.channels.push(Channel::new(elem, cap));
         ChannelId(id)
     }
 
+    /// The channel behind an id, if live.
     pub fn get(&self, id: ChannelId) -> Option<&Channel> {
         self.channels.get(id.0)
     }
@@ -101,6 +104,7 @@ impl ChannelTable {
         self.channels.is_empty()
     }
 
+    /// Mutable access to the channel behind an id.
     pub fn get_mut(&mut self, id: ChannelId) -> Option<&mut Channel> {
         self.channels.get_mut(id.0)
     }
@@ -115,6 +119,7 @@ impl ChannelTable {
         out
     }
 
+    /// Total parked send/receive waiters over all channels.
     pub fn parked_count(&self) -> usize {
         self.channels.iter().map(Channel::parked_count).sum()
     }

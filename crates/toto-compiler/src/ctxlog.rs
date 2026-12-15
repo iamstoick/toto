@@ -56,6 +56,7 @@ pub struct CtxSlot {
 }
 
 impl CtxSlot {
+    /// Empty context slot (no pairs, no deadline, attached).
     pub fn new() -> Self {
         Self::default()
     }
@@ -71,6 +72,7 @@ impl CtxSlot {
         }
     }
 
+    /// Drop all pairs and the deadline (detach flag untouched).
     pub fn clear(&mut self) {
         self.pairs.clear();
         self.deadline = None;
@@ -90,6 +92,7 @@ pub const LEVEL_WARN: i32 = 2;
 pub const LEVEL_ERROR: i32 = 3;
 pub const LEVEL_OFF: i32 = 4;
 
+/// Render a log level int as its name (`None` for unknown levels).
 pub fn level_name(level: i32) -> Option<&'static str> {
     match level {
         LEVEL_DEBUG => Some("debug"),
@@ -139,6 +142,7 @@ fn set_log_error(msg: Option<String>) {
     }
 }
 
+/// Take (and clear) the sticky log-subsystem error, if any.
 pub fn take_log_error() -> String {
     log_state()
         .lock()

@@ -103,6 +103,7 @@ pub struct JitRt {
 }
 
 impl JitRt {
+    /// Fresh JIT runtime context (heap, shadow stack, no GC threshold).
     pub fn new() -> Self {
         Self {
             heap: Heap::new(),
@@ -137,11 +138,13 @@ impl JitRt {
         self.externs = v;
     }
 
+    /// Set the GC allocation threshold in bytes (builder style).
     pub fn with_threshold(mut self, bytes: u64) -> Self {
         self.threshold = bytes;
         self
     }
 
+    /// Raw pointer to this context, handed to JITed code as its context argument.
     pub fn ctx_ptr(&mut self) -> *mut JitRt {
         self as *mut JitRt
     }
@@ -172,6 +175,7 @@ pub fn encode(r: GcRef) -> u64 {
     ((r.generation() as u64) << 32) | r.index() as u64
 }
 
+/// Split an ADR-008 handle word back into its slot index and generation.
 pub fn decode(v: u64) -> GcRef {
     GcRef::from_parts(v as u32, (v >> 32) as u32)
 }

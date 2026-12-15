@@ -62,6 +62,7 @@ mod inner {
     }
 
     impl DbCell {
+        /// A NULL parameter/column cell.
         pub fn null() -> Self {
             Self {
                 kind: CELL_NULL,
@@ -70,6 +71,7 @@ mod inner {
                 s: String::new(),
             }
         }
+        /// An integer cell.
         pub fn int(i: i64) -> Self {
             Self {
                 kind: CELL_INT,
@@ -78,6 +80,7 @@ mod inner {
                 s: String::new(),
             }
         }
+        /// A float cell.
         pub fn float(f: f64) -> Self {
             Self {
                 kind: CELL_FLOAT,
@@ -86,6 +89,7 @@ mod inner {
                 s: String::new(),
             }
         }
+        /// A text cell.
         pub fn text(s: String) -> Self {
             Self {
                 kind: CELL_TEXT,
@@ -94,6 +98,7 @@ mod inner {
                 s,
             }
         }
+        /// A boolean cell (stored as 0/1).
         pub fn bool_(b: bool) -> Self {
             Self {
                 kind: CELL_BOOL,
@@ -454,9 +459,11 @@ mod inner {
     }
 
     impl Checkout {
+        /// The raw backend connection handle (panics if returned).
         pub fn ptr(&self) -> *mut std::ffi::c_void {
             self.conn.as_ref().expect("live checkout").ptr
         }
+        /// Which backend this checkout came from.
         pub fn driver(&self) -> Driver {
             self.conn.as_ref().expect("live checkout").driver
         }
@@ -870,6 +877,7 @@ mod inner {
                 })
         }
 
+        /// Open a SQLite database (`sqlite:path=` file or `:memory:`), with a 5 s busy timeout under load.
         pub fn connect(dsn: &str) -> Result<*mut c_void, String> {
             let path = path_of(dsn)?;
             let cpath =
@@ -896,6 +904,7 @@ mod inner {
             Ok(db as *mut c_void)
         }
 
+        /// Close a SQLite handle.
         pub fn close(ptr: *mut c_void) {
             // SAFETY: live pooled handle, single owner (pool Drop).
             unsafe {
@@ -1024,6 +1033,7 @@ mod inner {
             r
         }
 
+        /// Run a SELECT-style statement, decoding rows into cells.
         pub fn query(
             ptr: *mut c_void,
             sql: &str,
@@ -1136,6 +1146,7 @@ mod inner {
             CString::new(info).map_err(|_| "bad postgres DSN (NUL byte)".to_string())
         }
 
+        /// Connect via libpq, defaulting `connect_timeout=10`; server notices are silenced (golden-stable stderr).
         pub fn connect(dsn: &str) -> Result<*mut c_void, String> {
             let rest = dsn.strip_prefix("postgres:").ok_or_else(|| {
                 "bad postgres DSN (want postgres:host=.. dbname=.. ...)".to_string()
@@ -1162,6 +1173,7 @@ mod inner {
             Ok(conn as *mut c_void)
         }
 
+        /// Close a Postgres connection.
         pub fn close(ptr: *mut c_void) {
             // SAFETY: live pooled handle, single owner.
             unsafe { PQfinish(ptr as *mut Conn) };
@@ -1273,6 +1285,7 @@ mod inner {
             }
         }
 
+        /// Run a statement, returning affected rows (0 for DDL/row-returning statements — use `query` there).
         pub fn exec(ptr: *mut c_void, sql: &str, params: &[DbCell]) -> Result<i64, String> {
             let conn = ptr as *mut Conn;
             if sql.trim().is_empty() {
@@ -1297,6 +1310,7 @@ mod inner {
             Ok(n)
         }
 
+        /// Run a query, decoding rows (ints, floats, lossy text) into cells.
         pub fn query(
             ptr: *mut c_void,
             sql: &str,
@@ -1472,6 +1486,7 @@ mod inner {
             })
         }
 
+        /// Connect via `mysql_real_connect` with `utf8mb4`, from a parsed DSN.
         pub fn connect(dsn: &str) -> Result<*mut c_void, String> {
             let rest = dsn
                 .strip_prefix("mysql:")
@@ -1537,6 +1552,7 @@ mod inner {
             Ok(conn as *mut c_void)
         }
 
+        /// Close a MySQL connection.
         pub fn close(ptr: *mut c_void) {
             // SAFETY: live pooled handle, single owner.
             unsafe { mysql_close(ptr as *mut Mysql) };
@@ -1681,6 +1697,7 @@ mod inner {
             DbCell::text(s.into_owned())
         }
 
+        /// Run a statement, returning affected rows (0 for DDL).
         pub fn exec(ptr: *mut c_void, sql: &str, params: &[DbCell]) -> Result<i64, String> {
             let conn = ptr as *mut Mysql;
             if sql.trim().is_empty() {
@@ -1692,6 +1709,7 @@ mod inner {
             Ok(unsafe { mysql_affected_rows(conn) } as i64)
         }
 
+        /// Run a query, decoding rows into cells (row-less statements yield no rows, not an error).
         pub fn query(
             ptr: *mut c_void,
             sql: &str,

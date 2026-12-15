@@ -135,6 +135,7 @@ pub struct Executor<'a> {
 }
 
 impl<'a> Executor<'a> {
+    /// MIR executor for one task step, borrowing scheduler state.
     pub fn new(
         y: &'a Yielder<ToTask, ToSched>,
         code: &'a ExecCode,
@@ -155,6 +156,7 @@ impl<'a> Executor<'a> {
         }
     }
 
+    /// Run a task to completion or park point (`Main` entry or resume).
     pub fn run_task(&mut self, initial: Initial, call_span: Span) -> TaskResult {
         match initial {
             Initial::Main(idx) => {
@@ -1737,6 +1739,24 @@ impl<'a> Executor<'a> {
         if Self::GZIP_FNS.contains(&name) {
             return self.exec_gzip(dst, name, args, span);
         }
+        // UTF-8 string/bytes codec: one-shot pure-Rust conversion,
+        // never blocking, never parking (same shape as gzip).
+        #[cfg(unix)]
+        if Self::STR_FNS.contains(&name) {
+            return self.exec_str(dst, name, args, span);
+        }
+        // Terminal raw mode: one-shot termios syscalls, never
+        // blocking, never parking (same shape as the codec).
+        #[cfg(unix)]
+        if Self::TERM_FNS.contains(&name) {
+            return self.exec_term(dst, name, args, span);
+        }
+        // X11 input injection (Linux-only): local-socket Xlib
+        // calls, never blocking, never parking (same shape).
+        #[cfg(target_os = "linux")]
+        if Self::X11_FNS.contains(&name) {
+            return self.exec_x11(dst, name, args, span);
+        }
         // Wave 2 Stage 3 context + clock + logging calls run inline
         // on the worker: slot reads/writes, the process clock, and
         // line formatting never block and never park. Unix-gated
@@ -1936,11 +1956,14 @@ impl<'a> Executor<'a> {
         "toto_rt_net_resolve",
         "toto_rt_net_connect_ip",
         "toto_rt_net_listen",
+        "toto_rt_net_listen_any",
         "toto_rt_net_accept",
         "toto_rt_net_send",
         "toto_rt_net_recv",
         "toto_rt_net_close",
         "toto_rt_net_udp_bind",
+        "toto_rt_net_udp_bind_any",
+        "toto_rt_net_udp_join_group",
         "toto_rt_net_udp_send_to",
         "toto_rt_net_udp_recv_from",
         "toto_rt_net_udp_peer_host",
@@ -2257,6 +2280,36 @@ impl<'a> Executor<'a> {
                     }
                 }
             }
+            "toto_rt_net_listen_any" => {
+                self.arity(name, args.len(), 1, span)?;
+                let port = self.net_port(args, 0, name, span)?;
+                match nn::listen_any(port) {
+                    Ok(fd) => {
+                        if let Err(e) = nn::set_nonblocking(fd) {
+                            nn::close(fd).ok();
+                            self.net_set_error(Some(e));
+                            self.net_assign(dst, RtVal::Int(-1));
+                            return Ok(());
+                        }
+                        // Same graceful-shutdown tracking as loopback.
+                        #[cfg(unix)]
+                        {
+                            let mut net = self.shared.net.lock().expect("net lock");
+                            if !net.listeners.contains(&fd) {
+                                net.listeners.push(fd);
+                            }
+                        }
+                        self.net_set_error(None);
+                        self.net_assign(dst, RtVal::Int(fd as i64));
+                        Ok(())
+                    }
+                    Err(e) => {
+                        self.net_set_error(Some(e));
+                        self.net_assign(dst, RtVal::Int(-1));
+                        Ok(())
+                    }
+                }
+            }
             "toto_rt_net_accept" => {
                 self.arity(name, args.len(), 1, span)?;
                 let fd = self.net_fd(args, 0, name, span)?;
@@ -2396,6 +2449,49 @@ impl<'a> Executor<'a> {
                         }
                         self.net_set_error(None);
                         self.net_assign(dst, RtVal::Int(fd as i64));
+                        Ok(())
+                    }
+                    Err(e) => {
+                        self.net_set_error(Some(e));
+                        self.net_assign(dst, RtVal::Int(-1));
+                        Ok(())
+                    }
+                }
+            }
+            "toto_rt_net_udp_bind_any" => {
+                self.arity(name, args.len(), 1, span)?;
+                let port = self.net_port(args, 0, name, span)?;
+                match nn::bind_udp_any(port) {
+                    Ok(fd) => {
+                        if let Err(e) = nn::set_nonblocking(fd) {
+                            nn::close(fd).ok();
+                            self.net_set_error(Some(e));
+                            self.net_assign(dst, RtVal::Int(-1));
+                            return Ok(());
+                        }
+                        self.net_set_error(None);
+                        self.net_assign(dst, RtVal::Int(fd as i64));
+                        Ok(())
+                    }
+                    Err(e) => {
+                        self.net_set_error(Some(e));
+                        self.net_assign(dst, RtVal::Int(-1));
+                        Ok(())
+                    }
+                }
+            }
+            "toto_rt_net_udp_join_group" => {
+                self.arity(name, args.len(), 2, span)?;
+                let fd = self.net_fd(args, 0, name, span)?;
+                let group = self.net_str(args, 1, name, span)?;
+                let quad = match toto_compiler::netsys::parse_ipv4_quad(&group) {
+                    Ok(q) => q,
+                    Err(e) => return Err(self.internal(&e, span)),
+                };
+                match toto_compiler::netsys::udp_join_group(fd, quad) {
+                    Ok(()) => {
+                        self.net_set_error(None);
+                        self.net_assign(dst, RtVal::Int(0));
                         Ok(())
                     }
                     Err(e) => {
@@ -2923,6 +3019,290 @@ impl<'a> Executor<'a> {
         sched.slots[self.task.0].gzip_error = msg;
     }
 
+    /// UTF-8 codec foreign functions (unix-only): one-shot pure-Rust
+    /// string/bytes conversion dispatched by name from `exec_foreign`.
+    /// Same shape as gzip (inline on the worker, per-task `str_error`
+    /// slot, array/string results); never parks, never blocks.
+    #[cfg(unix)]
+    const STR_FNS: &[&str] = &[
+        "toto_rt_str_encode_utf8",
+        "toto_rt_str_decode_utf8",
+        "toto_rt_str_last_error",
+    ];
+
+    /// Set (or clear) this task's UTF-8 codec error slot.
+    #[cfg(unix)]
+    fn str_set_error(&mut self, msg: Option<String>) {
+        let mut sched = self.shared.sched.lock().expect("sched lock");
+        sched.slots[self.task.0].str_error = msg;
+    }
+
+    /// Take (read + clear) this task's UTF-8 codec error slot.
+    #[cfg(unix)]
+    fn str_take_error(&mut self) -> String {
+        let mut sched = self.shared.sched.lock().expect("sched lock");
+        sched.slots[self.task.0]
+            .str_error
+            .take()
+            .unwrap_or_default()
+    }
+
+    /// Terminal foreign functions (unix-only): one-shot termios
+    /// syscalls dispatched by name from `exec_foreign`. Same shape
+    /// as the codec (inline on the worker, per-task `term_error`
+    /// slot, array/int results); never parks, never blocks.
+    #[cfg(unix)]
+    const TERM_FNS: &[&str] = &[
+        "toto_rt_term_make_raw",
+        "toto_rt_term_restore",
+        "toto_rt_term_last_error",
+    ];
+
+    /// Set (or clear) this task's terminal error slot.
+    #[cfg(unix)]
+    fn term_set_error(&mut self, msg: Option<String>) {
+        let mut sched = self.shared.sched.lock().expect("sched lock");
+        sched.slots[self.task.0].term_error = msg;
+    }
+
+    /// Take (read + clear) this task's terminal error slot.
+    #[cfg(unix)]
+    fn term_take_error(&mut self) -> String {
+        let mut sched = self.shared.sched.lock().expect("sched lock");
+        sched.slots[self.task.0]
+            .term_error
+            .take()
+            .unwrap_or_default()
+    }
+
+    /// X11 input injection (Linux-only): local-socket Xlib calls
+    /// dispatched by name from `exec_foreign`. Same shape as the
+    /// codec (inline on the worker, per-task `x11_error` slot,
+    /// int results); never parks, never blocks.
+    #[cfg(target_os = "linux")]
+    const X11_FNS: &[&str] = &[
+        "toto_rt_x11_open",
+        "toto_rt_x11_close",
+        "toto_rt_x11_has_xtest",
+        "toto_rt_x11_fake_key",
+        "toto_rt_x11_fake_button",
+        "toto_rt_x11_fake_motion",
+        "toto_rt_x11_keysym_to_keycode",
+        "toto_rt_x11_last_error",
+    ];
+
+    /// Set (or clear) this task's X11 error slot.
+    #[cfg(target_os = "linux")]
+    fn x11_set_error(&mut self, msg: Option<String>) {
+        let mut sched = self.shared.sched.lock().expect("sched lock");
+        sched.slots[self.task.0].x11_error = msg;
+    }
+
+    /// Take (read + clear) this task's X11 error slot.
+    #[cfg(target_os = "linux")]
+    fn x11_take_error(&mut self) -> String {
+        let mut sched = self.shared.sched.lock().expect("sched lock");
+        sched.slots[self.task.0]
+            .x11_error
+            .take()
+            .unwrap_or_default()
+    }
+
+    /// Dispatch for [`Self::X11_FNS`].
+    #[cfg(target_os = "linux")]
+    fn exec_x11(
+        &mut self,
+        dst: Option<usize>,
+        name: &str,
+        args: &[usize],
+        span: Span,
+    ) -> Result<(), ExecErr> {
+        use toto_compiler::xinput as xi;
+        match name {
+            "toto_rt_x11_open" => {
+                self.arity(name, args.len(), 1, span)?;
+                let display = self.net_str(args, 0, name, span)?;
+                let disp = if display.is_empty() {
+                    None
+                } else {
+                    Some(display.as_str())
+                };
+                match xi::open(disp) {
+                    Ok(h) => {
+                        self.x11_set_error(None);
+                        self.net_assign(dst, RtVal::Int(h as i64));
+                    }
+                    Err(e) => {
+                        self.x11_set_error(Some(e));
+                        self.net_assign(dst, RtVal::Int(-1));
+                    }
+                }
+                Ok(())
+            }
+            "toto_rt_x11_close" => {
+                self.arity(name, args.len(), 1, span)?;
+                let handle = self.net_int(args, 0, name, span)? as u64;
+                match xi::close(handle) {
+                    Ok(()) => {
+                        self.x11_set_error(None);
+                        self.net_assign(dst, RtVal::Int(0));
+                    }
+                    Err(e) => {
+                        self.x11_set_error(Some(e));
+                        self.net_assign(dst, RtVal::Int(-1));
+                    }
+                }
+                Ok(())
+            }
+            "toto_rt_x11_has_xtest" => {
+                self.arity(name, args.len(), 1, span)?;
+                let handle = self.net_int(args, 0, name, span)? as u64;
+                match xi::has_xtest(handle) {
+                    Ok(present) => {
+                        self.x11_set_error(None);
+                        self.net_assign(dst, RtVal::Int(i64::from(present)));
+                    }
+                    Err(e) => {
+                        self.x11_set_error(Some(e));
+                        self.net_assign(dst, RtVal::Int(-1));
+                    }
+                }
+                Ok(())
+            }
+            "toto_rt_x11_fake_key" => {
+                self.arity(name, args.len(), 3, span)?;
+                let handle = self.net_int(args, 0, name, span)? as u64;
+                let code = self.net_int(args, 1, name, span)? as u32;
+                let press = self.net_int(args, 2, name, span)? != 0;
+                match xi::fake_key(handle, code, press) {
+                    Ok(()) => {
+                        self.x11_set_error(None);
+                        self.net_assign(dst, RtVal::Int(0));
+                    }
+                    Err(e) => {
+                        self.x11_set_error(Some(e));
+                        self.net_assign(dst, RtVal::Int(-1));
+                    }
+                }
+                Ok(())
+            }
+            "toto_rt_x11_fake_button" => {
+                self.arity(name, args.len(), 3, span)?;
+                let handle = self.net_int(args, 0, name, span)? as u64;
+                let button = self.net_int(args, 1, name, span)? as u32;
+                let press = self.net_int(args, 2, name, span)? != 0;
+                match xi::fake_button(handle, button, press) {
+                    Ok(()) => {
+                        self.x11_set_error(None);
+                        self.net_assign(dst, RtVal::Int(0));
+                    }
+                    Err(e) => {
+                        self.x11_set_error(Some(e));
+                        self.net_assign(dst, RtVal::Int(-1));
+                    }
+                }
+                Ok(())
+            }
+            "toto_rt_x11_fake_motion" => {
+                self.arity(name, args.len(), 4, span)?;
+                let handle = self.net_int(args, 0, name, span)? as u64;
+                let screen = self.net_int(args, 1, name, span)? as i32;
+                let x = self.net_int(args, 2, name, span)? as i32;
+                let y = self.net_int(args, 3, name, span)? as i32;
+                match xi::fake_motion(handle, screen, x, y) {
+                    Ok(()) => {
+                        self.x11_set_error(None);
+                        self.net_assign(dst, RtVal::Int(0));
+                    }
+                    Err(e) => {
+                        self.x11_set_error(Some(e));
+                        self.net_assign(dst, RtVal::Int(-1));
+                    }
+                }
+                Ok(())
+            }
+            "toto_rt_x11_keysym_to_keycode" => {
+                self.arity(name, args.len(), 2, span)?;
+                let handle = self.net_int(args, 0, name, span)? as u64;
+                let keysym = self.net_int(args, 1, name, span)? as u64;
+                match xi::keysym_to_keycode(handle, keysym) {
+                    Ok(code) => {
+                        self.x11_set_error(None);
+                        self.net_assign(dst, RtVal::Int(code as i64));
+                    }
+                    Err(e) => {
+                        self.x11_set_error(Some(e));
+                        self.net_assign(dst, RtVal::Int(-1));
+                    }
+                }
+                Ok(())
+            }
+            "toto_rt_x11_last_error" => {
+                self.arity(name, args.len(), 0, span)?;
+                let e = self.x11_take_error();
+                let v = self.alloc_with(|h| h.alloc_str(&e));
+                self.net_assign(dst, RtVal::Heap(v));
+                Ok(())
+            }
+            _ => Err(self.internal("unknown X11 function", span)),
+        }
+    }
+
+    /// Dispatch for [`Self::TERM_FNS`].
+    #[cfg(unix)]
+    fn exec_term(
+        &mut self,
+        dst: Option<usize>,
+        name: &str,
+        args: &[usize],
+        span: Span,
+    ) -> Result<(), ExecErr> {
+        use toto_compiler::netsys as nn;
+        match name {
+            "toto_rt_term_make_raw" => {
+                self.arity(name, args.len(), 1, span)?;
+                let fd = self.net_fd(args, 0, name, span)?;
+                match nn::term_make_raw(fd) {
+                    Ok(saved) => {
+                        self.term_set_error(None);
+                        let v = self.net_alloc_bytes(saved);
+                        self.net_assign(dst, v);
+                    }
+                    Err(e) => {
+                        self.term_set_error(Some(e));
+                        let v = self.net_alloc_bytes(Vec::new());
+                        self.net_assign(dst, v);
+                    }
+                }
+                Ok(())
+            }
+            "toto_rt_term_restore" => {
+                self.arity(name, args.len(), 2, span)?;
+                let fd = self.net_fd(args, 0, name, span)?;
+                let saved = self.net_bytes(args, 1, span)?;
+                match nn::term_restore(fd, &saved) {
+                    Ok(()) => {
+                        self.term_set_error(None);
+                        self.net_assign(dst, RtVal::Int(0));
+                    }
+                    Err(e) => {
+                        self.term_set_error(Some(e));
+                        self.net_assign(dst, RtVal::Int(-1));
+                    }
+                }
+                Ok(())
+            }
+            "toto_rt_term_last_error" => {
+                self.arity(name, args.len(), 0, span)?;
+                let e = self.term_take_error();
+                let v = self.alloc_with(|h| h.alloc_str(&e));
+                self.net_assign(dst, RtVal::Heap(v));
+                Ok(())
+            }
+            _ => Err(self.internal("unknown terminal function", span)),
+        }
+    }
+
     /// Take (read + clear) this task's gzip error slot.
     #[cfg(unix)]
     fn gzip_take_error(&mut self) -> String {
@@ -2985,6 +3365,55 @@ impl<'a> Executor<'a> {
                 Ok(())
             }
             _ => Err(self.internal("unknown gzip function", span)),
+        }
+    }
+
+    /// UTF-8 codec foreign functions (unix-only): one-shot pure-Rust
+    /// string/bytes conversion dispatched by name from `exec_foreign`.
+    /// Strings cross as heap allocations; failures clear to empty
+    /// with the per-task `str_error` slot set. Never parks.
+    #[cfg(unix)]
+    fn exec_str(
+        &mut self,
+        dst: Option<usize>,
+        name: &str,
+        args: &[usize],
+        span: Span,
+    ) -> Result<(), ExecErr> {
+        use toto_compiler::strcodec as sc;
+        match name {
+            "toto_rt_str_encode_utf8" => {
+                self.arity(name, args.len(), 1, span)?;
+                let s = self.net_str(args, 0, name, span)?;
+                let v = self.net_alloc_bytes(sc::str_encode_utf8(&s));
+                self.net_assign(dst, v);
+                Ok(())
+            }
+            "toto_rt_str_decode_utf8" => {
+                self.arity(name, args.len(), 1, span)?;
+                let buf = self.net_bytes(args, 0, span)?;
+                match sc::str_decode_utf8(&buf) {
+                    Ok(out) => {
+                        self.str_set_error(None);
+                        let v = self.alloc_with(|h| h.alloc_str(&out));
+                        self.net_assign(dst, RtVal::Heap(v));
+                    }
+                    Err(e) => {
+                        self.str_set_error(Some(e));
+                        let v = self.alloc_with(|h| h.alloc_str(""));
+                        self.net_assign(dst, RtVal::Heap(v));
+                    }
+                }
+                Ok(())
+            }
+            "toto_rt_str_last_error" => {
+                self.arity(name, args.len(), 0, span)?;
+                let e = self.str_take_error();
+                let v = self.alloc_with(|h| h.alloc_str(&e));
+                self.net_assign(dst, RtVal::Heap(v));
+                Ok(())
+            }
+            _ => Err(self.internal("unknown UTF-8 codec function", span)),
         }
     }
 

@@ -22,6 +22,7 @@ pub struct Version {
 }
 
 impl Version {
+    /// Parse a strict `MAJOR.MINOR.PATCH` version (no pre-release/build).
     pub fn parse(s: &str) -> Result<Self, String> {
         let parts: Vec<&str> = s.split('.').collect();
         if parts.len() != 3 {
@@ -91,6 +92,7 @@ impl Req {
         })?))
     }
 
+    /// Whether `v` satisfies this requirement (caret/tilde/exact).
     pub fn matches(&self, v: Version) -> bool {
         match *self {
             Req::Exact(p) => v == p,

@@ -9,6 +9,7 @@
 const PATTERN: u64 = 0xAA_AA_AA_AA_AA_AA_AA_AA;
 
 #[cfg(unix)]
+/// OS page size in bytes (Unix: `sysconf`).
 pub fn page_size() -> usize {
     let ps = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
     assert!(ps.is_power_of_two(), "page size must be a power of two");

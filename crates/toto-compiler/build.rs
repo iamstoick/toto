@@ -136,6 +136,43 @@ fn main() {
             }
         }
     }
+    // X11 input injection (Linux-only; the `xinput` module is
+    // `cfg(target_os = "linux")` to match, so no link directive is
+    // emitted for it on other targets). `TOTO_X11_LIB_DIR` prefixes
+    // the search list (locally extracted .deb contents, CI apt
+    // paths). XTest ships only a versioned runtime library
+    // (`libXtst.so.6`) on most distros, hence the same symlink
+    // model as crypto/DB.
+    if is_linux {
+        let mut x11_dirs = Vec::new();
+        if let Ok(d) = std::env::var("TOTO_X11_LIB_DIR") {
+            for d in d.split(':') {
+                x11_dirs.push(d.to_string());
+            }
+        }
+        x11_dirs.extend(dirs.iter().cloned());
+        println!("cargo:rerun-if-env-changed=TOTO_X11_LIB_DIR");
+        for (lib, link) in [
+            ("libX11.so.6", "X11"),
+            ("libX11.so", "X11"),
+            ("libXtst.so.6", "Xtst"),
+            ("libXtst.so", "Xtst"),
+        ] {
+            for dir in &x11_dirs {
+                let src = std::path::Path::new(dir).join(lib);
+                if src.is_file() {
+                    let link_name = format!("lib{link}.so");
+                    let dst = std::path::Path::new(&out).join(&link_name);
+                    let _ = std::fs::remove_file(&dst);
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(&src, &dst).expect("symlink system lib");
+                    println!("cargo:rustc-link-search=native={out}");
+                    println!("cargo:rustc-link-lib={link}");
+                    break;
+                }
+            }
+        }
+    }
     if linked {
         return;
     }
@@ -150,5 +187,7 @@ fn main() {
         println!("cargo:rustc-link-lib=mysqlclient");
         println!("cargo:rustc-link-lib=ldap");
         println!("cargo:rustc-link-lib=lber");
+        println!("cargo:rustc-link-lib=X11");
+        println!("cargo:rustc-link-lib=Xtst");
     }
 }

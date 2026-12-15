@@ -209,6 +209,7 @@ pub struct PollWatcher {
 }
 
 impl PollWatcher {
+    /// Watch `path`, polling every `interval` against a content hash.
     pub fn new(path: PathBuf, interval: Duration) -> std::io::Result<Self> {
         let bytes = std::fs::read(&path)?;
         Ok(Self {

@@ -369,3 +369,30 @@ pub fn bytes_u32be_bytes(v: int) -> Result<Array<int>, string> {
     let b0: int = r2 - b1 * 256;
     return Ok([b3, b2, b1, b0]);
 }
+
+unsafe extern "C" {
+    fn toto_rt_str_encode_utf8(s: *c_char) -> Array<int>;
+    fn toto_rt_str_decode_utf8(data: Array<int>) -> string;
+    fn toto_rt_str_last_error() -> string;
+}
+
+fn str_last_error() -> string {
+    return toto_rt_str_last_error();
+}
+
+/// Encode a string as its UTF-8 bytes. Infallible: every string
+/// is valid UTF-8 by construction.
+pub fn bytes_utf8_encode(s: string) -> Array<int> {
+    return toto_rt_str_encode_utf8(s);
+}
+
+/// Decode bytes as UTF-8. Invalid sequences are
+/// `Err("decode: invalid UTF-8")`.
+pub fn bytes_utf8_decode(data: Array<int>) -> Result<string, string> {
+    let out = toto_rt_str_decode_utf8(data);
+    let e = str_last_error();
+    if out == "" && e != "" {
+        return Err(e);
+    }
+    return Ok(out);
+}

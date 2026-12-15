@@ -42,6 +42,7 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "file_exists",
 ];
 
+/// Whether `name` is a host-provided builtin (irrespective of imports).
 pub fn is_builtin(name: &str) -> bool {
     BUILTIN_NAMES.contains(&name)
 }

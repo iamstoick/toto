@@ -48,6 +48,8 @@ pub struct MirInterp<'a> {
 }
 
 impl<'a> MirInterp<'a> {
+    /// MIR interpreter over a lowered program (`mir::lower` output),
+    /// sharing externs and stdout capture with the tree-walker.
     pub fn new(
         ast: &'a crate::ast::Program,
         prog: &'a MProgram,
@@ -64,10 +66,13 @@ impl<'a> MirInterp<'a> {
         }
     }
 
+    /// Bytes the program printed so far (captured stdout).
     pub fn output(&self) -> &[u8] {
         &self.inner.output
     }
 
+    /// Run `main` to completion: exit code, or the panic diagnostic
+    /// with its trace frames on failure.
     pub fn run(&mut self) -> Result<i32, (Diag, Vec<TraceFrame>)> {
         let main = match self.prog.fn_index.get("main") {
             Some(&i) => i,

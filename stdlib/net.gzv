@@ -26,15 +26,18 @@ unsafe extern "C" {
     fn toto_rt_net_resolve(host: *c_char) -> string;
     fn toto_rt_net_connect_ip(ip: *c_char, port: c_int) -> c_int;
     fn toto_rt_net_listen(port: c_int) -> c_int;
+    fn toto_rt_net_listen_any(port: c_int) -> c_int;
     fn toto_rt_net_accept(listener: c_int) -> c_int;
     fn toto_rt_net_send(conn: c_int, data: Array<int>) -> c_int;
     fn toto_rt_net_recv(conn: c_int, max: c_int) -> Array<int>;
     fn toto_rt_net_close(sock: c_int) -> c_int;
     fn toto_rt_net_udp_bind(port: c_int) -> c_int;
+    fn toto_rt_net_udp_bind_any(port: c_int) -> c_int;
     fn toto_rt_net_udp_send_to(sock: c_int, data: Array<int>, ip: *c_char, port: c_int) -> c_int;
     fn toto_rt_net_udp_recv_from(sock: c_int, max: c_int) -> Array<int>;
     fn toto_rt_net_udp_peer_host(sock: c_int) -> string;
     fn toto_rt_net_udp_peer_port(sock: c_int) -> c_int;
+    fn toto_rt_net_udp_join_group(sock: c_int, group: *c_char) -> c_int;
     fn toto_rt_net_last_error() -> string;
 }
 
@@ -70,13 +73,28 @@ pub fn net_tcp_connect(host: string, port: int) -> Result<int, string> {
     return Err(err);
 }
 
-/// Bind loopback (`127.0.0.1`) + listen. No all-interfaces bind in
-/// v1 (spec §17.4).
+/// Bind loopback (`127.0.0.1`) + listen. This is the default:
+/// only this machine can connect.
 pub fn net_tcp_listen(port: int) -> Result<int, string> {
     if !valid_port(port) {
         return Err("invalid port (want 1-65535)");
     }
     let fd = toto_rt_net_listen(port);
+    if fd < 0 {
+        return Err(last_error());
+    }
+    return Ok(fd);
+}
+
+/// Bind all local interfaces (`0.0.0.0`) + listen. Opt-in LAN
+/// surface: the whole local network can connect, so treat every
+/// peer as untrusted — require TLS (or at minimum pairing-gated
+/// plaintext) before acting on anything a peer sends.
+pub fn net_tcp_listen_any(port: int) -> Result<int, string> {
+    if !valid_port(port) {
+        return Err("invalid port (want 1-65535)");
+    }
+    let fd = toto_rt_net_listen_any(port);
     if fd < 0 {
         return Err(last_error());
     }
@@ -159,6 +177,20 @@ pub fn net_udp_bind(port: int) -> Result<int, string> {
     return Ok(fd);
 }
 
+/// Bind UDP on all local interfaces (`0.0.0.0`). Opt-in LAN
+/// surface (same trust note as `net_tcp_listen_any`); useful for
+/// sockets that must receive LAN unicast replies (e.g. mDNS).
+pub fn net_udp_bind_any(port: int) -> Result<int, string> {
+    if !valid_port(port) {
+        return Err("invalid port (want 1-65535)");
+    }
+    let fd = toto_rt_net_udp_bind_any(port);
+    if fd < 0 {
+        return Err(last_error());
+    }
+    return Ok(fd);
+}
+
 pub fn net_udp_send_to(sock: int, data: Array<int>, host: string, port: int) -> Result<int, string> {
     if !valid_port(port) {
         return Err("invalid port (want 1-65535)");
@@ -186,4 +218,15 @@ pub fn net_udp_recv_from(sock: int, max: int) -> Result<UdpPacket, string> {
         port: toto_rt_net_udp_peer_port(sock),
     };
     return Ok(pkt);
+}
+
+/// Join an IPv4 multicast group (dotted quad, e.g. `"224.0.0.251"`)
+/// on a bound UDP socket. The socket then receives group traffic
+/// addressed to it; closing the socket leaves the group.
+pub fn net_udp_join_group(sock: int, group: string) -> Result<int, string> {
+    let n = toto_rt_net_udp_join_group(sock, group);
+    if n < 0 {
+        return Err(last_error());
+    }
+    return Ok(n);
 }

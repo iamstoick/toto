@@ -253,6 +253,8 @@ pub struct Interp {
 }
 
 impl Interp {
+    /// Tree-walking interpreter over a checked program, with the
+    /// host-provided extern table (`toto run` fills it from `ffi`).
     pub fn new(program: &Program, externs: HashMap<String, crate::hir::HExternFn>) -> Self {
         let mut fns = Vec::new();
         let mut fn_index = HashMap::new();
@@ -321,6 +323,9 @@ impl Interp {
         crate::builtins::call_builtin(name, args, span, &self.fns, &mut self.output)
     }
 
+    /// Run `main` to completion (drains any stale process-global
+    /// callback firings first): exit code, or the panic diagnostic
+    /// with its trace frames on failure.
     pub fn run(&mut self) -> Result<i32, (Diag, Vec<TraceFrame>)> {
         // Test-isolation hygiene: the callback queue is process-global,
         // so a previous program in the same process could have left

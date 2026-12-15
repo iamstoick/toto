@@ -230,6 +230,8 @@ fn workspace_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
+/// Build the project executable via the generated shim crate,
+/// skipping the rebuild when the fingerprint key is unchanged.
 pub fn build(release: bool, offline: bool) -> ExitCode {
     let (root, manifest) = match project_root() {
         Ok(ok) => ok,

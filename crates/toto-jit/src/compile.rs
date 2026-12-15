@@ -274,6 +274,7 @@ pub struct Jit {
 }
 
 impl Jit {
+    /// Gate-mode session at default optimization (unoptimized).
     pub fn new() -> Result<Self, String> {
         Self::with_mode_and_opt(CodegenMode::Gate, OptLevel::Off)
     }
@@ -627,10 +628,12 @@ impl Jit {
         Ok(())
     }
 
+    /// Whether a function was already defined in this session.
     pub fn contains(&self, name: &str) -> bool {
         self.funcs.contains_key(name)
     }
 
+    /// Finalized machine-code pointer for a defined function (panics if missing).
     pub fn ptr(&self, name: &str) -> *const u8 {
         self.module.get_finalized_function(self.funcs[name])
     }

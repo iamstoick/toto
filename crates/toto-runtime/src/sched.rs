@@ -484,6 +484,7 @@ impl Default for ScopeTable {
 }
 
 impl ScopeTable {
+    /// Scope table seeded with the root scope (index 0).
     pub fn new() -> Self {
         Self {
             scopes: vec![Scope {
@@ -495,6 +496,7 @@ impl ScopeTable {
         }
     }
 
+    /// The root scope id (index 0).
     pub fn root() -> ScopeId {
         ScopeId(0)
     }
@@ -505,6 +507,7 @@ impl ScopeTable {
         self.scopes.len()
     }
 
+    /// Allocate a child scope under `parent`.
     pub fn new_scope(&mut self, parent: ScopeId) -> ScopeId {
         let id = ScopeId(self.scopes.len());
         self.scopes.push(Scope {
@@ -517,10 +520,12 @@ impl ScopeTable {
         id
     }
 
+    /// Account one live task to `scope`.
     pub fn add_task(&mut self, scope: ScopeId) {
         self.scopes[scope.0].tasks_live += 1;
     }
 
+    /// Whether `scope` has recorded a failure.
     pub fn is_failed(&self, scope: ScopeId) -> bool {
         self.scopes[scope.0].failed.is_some()
     }
@@ -851,10 +856,12 @@ pub struct PoolJob {
 pub struct Rng(u64);
 
 impl Rng {
+    /// SplitMix64 RNG from `seed` (zero seed still yields nonzero state).
     pub fn new(seed: u64) -> Self {
         Self(seed | 1)
     }
 
+    /// Next SplitMix64 output.
     pub fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -863,6 +870,7 @@ impl Rng {
         z ^ (z >> 31)
     }
 
+    /// Uniform value in `0..n` for `select` tie-breaks (requires `n > 0`).
     pub fn below(&mut self, n: usize) -> usize {
         debug_assert!(n > 0);
         (self.next_u64() % n as u64) as usize
@@ -1054,6 +1062,21 @@ pub struct Slot {
     /// `toto_rt_gzip_last_error`.
     #[cfg(unix)]
     pub(crate) gzip_error: Option<String>,
+    /// Last UTF-8 codec error for this task (`None` = clean). Same
+    /// separate-slot discipline as gzip; read (and cleared) by
+    /// `toto_rt_str_last_error`.
+    #[cfg(unix)]
+    pub(crate) str_error: Option<String>,
+    /// Last terminal error for this task (`None` = clean). Same
+    /// separate-slot discipline as gzip; read (and cleared) by
+    /// `toto_rt_term_last_error`.
+    #[cfg(unix)]
+    pub(crate) term_error: Option<String>,
+    /// Last X11 error for this task (`None` = clean). Same
+    /// separate-slot discipline as gzip; read (and cleared) by
+    /// `toto_rt_x11_last_error`.
+    #[cfg(target_os = "linux")]
+    pub(crate) x11_error: Option<String>,
     /// Last TLS error for this task (`None` = clean). Separate from
     /// `net_error` so interleaved net/TLS calls in one task never
     /// clobber each other's `last_error`; read (and cleared) by
@@ -1421,14 +1444,17 @@ impl Scheduler {
         }
     }
 
+    /// The shared scheduler state handle.
     pub fn shared(&self) -> &Arc<Shared> {
         &self.shared
     }
 
+    /// The loaded program code both workers execute.
     pub fn code(&self) -> &Arc<ExecCode> {
         &self.code
     }
 
+    /// Per-task stack size in bytes.
     pub fn stack_bytes(&self) -> usize {
         self.stack_bytes
     }
@@ -1515,6 +1541,12 @@ impl Scheduler {
             #[cfg(unix)]
             gzip_error: None,
             #[cfg(unix)]
+            str_error: None,
+            #[cfg(unix)]
+            term_error: None,
+            #[cfg(target_os = "linux")]
+            x11_error: None,
+            #[cfg(unix)]
             tls_error: None,
             #[cfg(unix)]
             db_error: None,
@@ -1533,6 +1565,7 @@ impl Scheduler {
         id
     }
 
+    /// Spawn `main` in the root scope and record it as the main task.
     pub fn spawn_main(&self, main_idx: usize, span: Span) -> TaskId {
         let root = ScopeTable::root();
         let id = self.spawn_task(0, "main".to_string(), root, Initial::Main(main_idx), span);

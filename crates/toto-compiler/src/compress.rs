@@ -25,15 +25,15 @@ pub fn gzip_compress(data: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("compress: finish failed: {e}"))
 }
 
-/// Maximum decompressed output (`32 MiB`). Bounds the
-// gzip bomb: a few kilobytes of input must not expand into
-// gigabytes of heap. Overshoot maps to the same fixed error
-// string so goldens stay platform-stable.
+/// Maximum decompressed output (`32 MiB`). Bounds the gzip bomb:
+/// a few kilobytes of input must not expand into gigabytes of
+/// heap. Overshoot maps to the same fixed error string so goldens
+/// stay platform-stable.
 pub const MAX_DECOMPRESSED_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Decompress a gzip stream. Any failure (truncated, corrupt,
-// non-gzip input, or output past the cap) is one fixed string —
-// no library wording, so error goldens are platform-stable.
+/// non-gzip input, or output past the cap) is one fixed string —
+/// no library wording, so error goldens are platform-stable.
 pub fn gzip_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
     let dec = GzDecoder::new(data);
     let mut out = Vec::new();

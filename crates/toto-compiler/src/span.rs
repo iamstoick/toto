@@ -8,6 +8,7 @@ pub struct Span {
 }
 
 impl Span {
+    /// A half-open byte range (`start..end`) into the source text.
     pub fn new(start: u32, end: u32) -> Self {
         Self { start, end }
     }

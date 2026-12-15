@@ -22,6 +22,7 @@ pub struct Lexer<'a> {
 }
 
 impl<'a> Lexer<'a> {
+    /// Fresh lexer over `src` (byte positions, error-collecting).
     pub fn new(src: &'a str) -> Self {
         Self {
             src,
@@ -66,6 +67,8 @@ impl<'a> Lexer<'a> {
         self.pos += ch.len_utf8();
     }
 
+    /// Drain the source into tokens, collecting (not failing on)
+    /// lex errors so the parser can still run for recovery.
     pub fn lex(mut self) -> (Vec<Token>, Vec<LexError>) {
         while self.pos < self.bytes.len() {
             let start = self.pos;
@@ -469,6 +472,46 @@ impl<'a> Lexer<'a> {
                             out.push('"');
                             self.bump();
                         }
+                        Some(b'u') => {
+                            self.bump();
+                            // `\u{1F600}` — 1+ hex digits in braces,
+                            // a Unicode scalar (U+0000-U+10FFFF,
+                            // no surrogates). Anything else is E0003
+                            // and lexing resumes after the bad escape.
+                            let mut parsed = None;
+                            if self.peek() == Some(b'{') {
+                                self.bump();
+                                let hex_start = self.pos;
+                                while matches!(self.peek(), Some(b) if b.is_ascii_hexdigit()) {
+                                    self.bump();
+                                }
+                                let hex = &self.src[hex_start..self.pos];
+                                if !hex.is_empty() && self.peek() == Some(b'}') {
+                                    parsed =
+                                        u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+                                }
+                            }
+                            match parsed {
+                                Some(ch) => {
+                                    self.bump();
+                                    out.push(ch);
+                                }
+                                None => {
+                                    self.fail(
+                                        esc_start,
+                                        "E0003",
+                                        format!(
+                                            "bad unicode escape `{}`",
+                                            &self.src[esc_start..self.pos]
+                                        ),
+                                        Some(
+                                            "form is `\\u{1F600}`: hex digits in braces"
+                                                .to_string(),
+                                        ),
+                                    );
+                                }
+                            }
+                        }
                         _ => {
                             self.bump();
                             let bad = &self.src[esc_start..self.pos];
@@ -476,7 +519,7 @@ impl<'a> Lexer<'a> {
                                 esc_start,
                                 "E0003",
                                 format!("unknown string escape `{bad}`"),
-                                Some("valid escapes: \\n \\t \\r \\\\ \\\"".to_string()),
+                                Some("valid escapes: \\n \\t \\r \\\\ \\\" \\u{1F600}".to_string()),
                             );
                         }
                     }

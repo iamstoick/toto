@@ -20,6 +20,8 @@ pub struct Diag {
 }
 
 impl Diag {
+    /// A diagnostic (`code` like `E0401`) anchored at `span`, with an
+    /// optional help line. File attribution travels out-of-band.
     pub fn new(code: &'static str, message: String, span: Span, help: Option<String>) -> Self {
         Self {
             code,

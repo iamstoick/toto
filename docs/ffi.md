@@ -84,13 +84,16 @@ runtime helpers. Ownership, encoding, and thread-safety per binding:
 | `read` | `c_read` | byte count (0 is EOF) or `-errno` in-band, like `open`; the buffer must hold `n` bytes |
 | `toto_rt_close` | `c_close` | `close(2)` alias (`close` itself is unnameable — reserved channel token); `Ok(0)` or `Err` with the `errno` text |
 | `toto_rt_read_str` | `c_read_str` | counted bytes to a Toto string, UTF-8 validated (`E0210` on bad bytes, `E0308` on NULL); backs `c_read_file` chunk decoding |
-| `toto_rt_net_*` (13 names) | `gzv.std/net` wrappers | Wave 1 sockets (unix-only): fds are opaque `int` handles; bytes cross as `Array<int>` (0–255, `E0308` otherwise); every failure is a `Result` `Err` with the `strerror` text via the per-task call-duration slot; park on the M:N poller (DNS on the blocking pool), never on a worker |
+| `toto_rt_net_*` (16 names) | `gzv.std/net` wrappers | Wave 1 sockets (unix-only): fds are opaque `int` handles; bytes cross as `Array<int>` (0–255, `E0308` otherwise); every failure is a `Result` `Err` with the `strerror` text via the per-task call-duration slot; park on the M:N poller (DNS on the blocking pool), never on a worker. `*_listen_any` / `*_udp_bind_any` bind `0.0.0.0` (opt-in LAN surface, loopback stays the default); `udp_join_group` joins an IPv4 multicast group on a bound socket |
 | `toto_rt_crypto_*` (13 names) | `gzv.std/crypto` wrappers | Wave 1 crypto (unix-only): one-shot OpenSSL/LibreSSL calls through `cryptolib` — no retained contexts or key handles (rooting covers the call); bytes cross as `Array<int>`; `verify`-style ops return 1/0 with a clean slot or -1 plus the slot on malformed input; fixed strings (never library queue wording) wherever goldens pin messages, so error text holds on OpenSSL and LibreSSL alike |
 | `toto_rt_tls_*` (6 names) | `gzv.std/tls` wrappers | Wave 2 Stage 1 TLS (unix-only): handshake upgrades (`connect`/`accept`) plus record I/O (`send`/`recv`) and teardown (`close`) over the system libssl through `tlslib`; sessions are retained under the fd (explicit handle rule — the `SSL*` never crosses into Toto, `tls_close` or any `net_close` frees it); bytes cross as `Array<int>`; scalar ops return the fd/count or -1, array ops the payload or empty, every failure in the per-task slot; blocking calls (interpreter) / blocking pool (executor), never the poller |
 | `toto_rt_gzip_*` (3 names) | `gzv.std/compress` wrappers | Wave 1 compression (unix-only gate; backend is portable pure Rust): one-shot gzip over `flate2`/`miniz_oxide`; same byte/error-slot discipline; failures are one fixed string |
 | `toto_rt_clock_*` (1 name) | `gzv.std/time` (`clock_monotonic_ms`) | Wave 2 Stage 3 monotonic clock (unix-only gate; backend is portable Rust `Instant`): absolute ms since process start (ADR-009 deadline domain, shared with log timestamps); observability only, never gated, never pinned in goldens |
 | `toto_rt_ctx_*` (11 names) | `gzv.std/context` wrappers | Wave 2 Stage 3 context slots (unix-only): per-field getters/setters over the current task's slot (plain `Vec<(String, String)>` + optional absolute deadline, never a heap reference — no GC rooting needed); executor keeps the slot per task (spawn inheritance + one-shot detach at `Spawn`), the sequential interpreter in a thread-local; strings cross as `*c_char`, deadlines as `c_long` (`-1` = none; negative absolute times are legitimate past deadlines); reads stay available after expiry (enforcement is at suspension points, not the slot); `cancel` fails the named scope through the `cancel_scope` sweep and completes inline, forged handles are `-1` plus the slot (the wrapper's `Err`); scalar ops return the value/count or -1, string getters `""` plus the slot |
 | `toto_rt_log_*` (5 names) | `gzv.std/log` wrappers | Wave 2 Stage 3 structured logging (unix-only gate; backend is portable Rust): process-global level gate (0–3, 4=off) and sink (stdout/stderr/buffer) with per-surface error slots; `emit` formats one JSON record (`ts`, `level`, `msg`, sorted-key `ctx` from the CURRENT slot — no call-site plumbing) and returns the line only for the stdout sink (the wrapper prints it through `println`, keeping one output path); other sinks and filtered calls return `""` (the slot tells misuse apart from filtering); lines never contain raw newlines |
+| `toto_rt_str_*` (3 names) | `gzv.std/bytes` (`bytes_utf8_encode`, `bytes_utf8_decode`) | UTF-8 string/bytes codec (unix-only gate; backend is portable pure Rust): encode is infallible, decode failures are one fixed string via a dedicated error slot; works in the JIT/AOT generic foreign path (no blocking surface involved) |
+| `toto_rt_term_*` (3 names) | `gzv.std/io` (`term_make_raw`, `term_restore`) | Terminal raw mode (unix-only): `tcgetattr`/`tcsetattr` through a hand-laid `termios` (glibc + Darwin layouts verified in-tree); raw settings return as an opaque byte blob that only `term_restore` consumes (wrong size is a loud error); non-terminals fail loudly, never silently |
+| `toto_rt_x11_*` (8 names) | `gzv.std/ffi` (`x11_open`, `x11_close`, `x11_has_xtest`, `x11_fake_key`, `x11_fake_button`, `x11_fake_motion`, `x11_keysym_to_keycode`) | X11 input injection (Linux-only, libX11 + libXtst linked like the DB clients): displays live in a process-global handle table keyed by counter (never a raw pointer in Toto); every fake event flushes before return; `open("")` means `$DISPLAY`; unknown/closed handles fail loudly. Anyone who can run the program can inject input as the user — same trust as running it at all (see `SECURITY.md`) |
 
 Two linked names have no wrapper: `close` cannot be named in an
 `unsafe extern` block (`close` is the channel builtin — reserved
@@ -253,6 +256,23 @@ touches user structs at the boundary. The only runtime
 capability is the scheduler's `BlockingOp::Db` pool step (same
 shape as the TLS `BlockingOp::Tls`), served on the dedicated
 blocking pool — never inline, never on the poller.
+
+## LAN, UTF-8, terminal, and X11 extension (rationale)
+
+The allowlist grows by 2 + 3 + 3 + 8 names for the local-network
+program shape (Kontrol-style screen sharing): all-interfaces binds
+(`listen_any`, `udp_bind_any`), an mDNS-capable multicast join,
+a UTF-8 string/bytes codec plus `\u{HEX}` string escapes, raw
+terminal mode with save/restore, and X11/XTEST injection. Rules
+followed from D6: bind mature system libraries (Xlib/XTEST like
+the DB clients — versioned `.so` symlinked at build time via
+`TOTO_X11_LIB_DIR`, no `dlopen`, opaque pointers + ints only);
+new surfaces get their own per-task error slots (`str_error`,
+`term_error`, `x11_error`); blocking policy is inline-everywhere
+(pure syscalls, never blocking, never parking) except the two
+net binds, which ride the existing net poller path. The loopback
+binds stay the default: the any-address binds are explicit
+opt-ins, and the stdlib docs say so at each call site.
 
 ## End-to-end proof dispositions (smoke-test unproven list)
 

@@ -108,3 +108,26 @@ fn string_escapes_and_errors() {
     let (_, errors) = lex("\"unterminated");
     assert!(errors.iter().any(|e| e.code == "E0002"));
 }
+
+#[test]
+fn string_unicode_escapes() {
+    let (toks, errors) = lex(r#""caf\u{e9} \u{1F603}""#);
+    assert!(errors.is_empty(), "unexpected: {errors:?}");
+    match &toks[0].kind {
+        TokenKind::Str(s) => assert_eq!(s, "café \u{1F603}"),
+        other => panic!("expected string, got {other:?}"),
+    }
+    // Each malformed form is one E0003 and lexing recovers.
+    for bad in [
+        r#""\u""#,
+        r#""\u{}""#,
+        r#""\u{ZZ}""#,
+        r#""\u{110000}""#,
+        r#""\u{D800}""#,
+        r#""\u{41""#,
+    ] {
+        let (_, errors) = lex(bad);
+        assert_eq!(errors.len(), 1, "for {bad}");
+        assert_eq!(errors[0].code, "E0003", "for {bad}");
+    }
+}

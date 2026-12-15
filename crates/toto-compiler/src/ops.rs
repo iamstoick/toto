@@ -56,6 +56,8 @@ pub fn int_float_hint(a: &Value, b: &Value) -> Option<String> {
     }
 }
 
+/// Shared integer arithmetic core behind `+ - * /`: applies the
+/// checked `op` (overflow and divide-by-zero become diagnostics).
 pub fn arith(
     l: Value,
     r: Value,
@@ -110,6 +112,7 @@ pub fn div_values(l: Value, r: Value, span: Span) -> OpResult<Value> {
     }
 }
 
+/// Integer remainder (`% 0` is E0202, same wording as `/ 0`).
 pub fn mod_values(l: Value, r: Value, span: Span) -> OpResult<Value> {
     match (l, r) {
         (Value::Int(a), Value::Int(b)) => {
@@ -135,6 +138,7 @@ pub fn mod_values(l: Value, r: Value, span: Span) -> OpResult<Value> {
     }
 }
 
+/// Unary minus (checked: `i64::MIN` negation is E0201 overflow).
 pub fn neg_value(v: Value, inner_span: Span, span: Span) -> OpResult<Value> {
     match v {
         Value::Int(i) => match i.checked_neg() {
@@ -150,6 +154,7 @@ pub fn neg_value(v: Value, inner_span: Span, span: Span) -> OpResult<Value> {
     }
 }
 
+/// Logical negation (requires a bool, else E0203).
 pub fn not_value(v: Value, inner_span: Span) -> OpResult<Value> {
     match v {
         Value::Bool(b) => Ok(Value::Bool(!b)),
@@ -161,6 +166,8 @@ pub fn not_value(v: Value, inner_span: Span) -> OpResult<Value> {
     }
 }
 
+/// `==`/`!=` over runtime values (same-family cross-variant
+/// comparison, e.g. `Ok` vs `Err`, is `false` rather than an error).
 pub fn equality(l: Value, r: Value, span: Span, want_eq: bool) -> OpResult<Value> {
     // `Ok`/`Err` share the `Result` family and `Some`/`None` the
     // `Option` family: same-type cross-variant comparison is `false`
@@ -187,6 +194,8 @@ pub fn equality(l: Value, r: Value, span: Span, want_eq: bool) -> OpResult<Value
     Ok(Value::Bool(if want_eq { eq } else { !eq }))
 }
 
+/// Deep value equality with a cycle guard (past depth 100,
+/// arrays/structs compare by identity, per spec §5.4).
 pub fn values_equal(a: &Value, b: &Value, depth: usize) -> bool {
     if depth > 100 {
         // Cycle guard (spec §5.4): fall back to identity.
@@ -242,6 +251,7 @@ pub fn values_equal(a: &Value, b: &Value, depth: usize) -> bool {
     }
 }
 
+/// `< <= > >=` over ints and floats (NaN comparisons are false).
 pub fn ordering(op: BinOp, l: Value, r: Value, span: Span) -> OpResult<Value> {
     let ord = match (&l, &r) {
         (Value::Int(a), Value::Int(b)) => a.cmp(b),
@@ -272,6 +282,7 @@ pub fn ordering(op: BinOp, l: Value, r: Value, span: Span) -> OpResult<Value> {
     Ok(Value::Bool(result))
 }
 
+/// Array indexing with bounds checking (out-of-range is a diagnostic).
 pub fn index_read(base: Value, index: Value, span: Span, index_span: Span) -> OpResult<Value> {
     match (base, index) {
         (Value::Array(cell), Value::Int(n)) => {
@@ -298,6 +309,7 @@ pub fn index_read(base: Value, index: Value, span: Span, index_span: Span) -> Op
     }
 }
 
+/// Array element store with bounds checking (E0209 on violation).
 pub fn index_write(
     base: Value,
     index: Value,
@@ -331,6 +343,7 @@ pub fn index_write(
     }
 }
 
+/// Struct field load (unknown field is a diagnostic).
 pub fn field_read(base: Value, name: &str, span: Span) -> OpResult<Value> {
     match base {
         Value::Struct(cell) => {
@@ -352,6 +365,7 @@ pub fn field_read(base: Value, name: &str, span: Span) -> OpResult<Value> {
     }
 }
 
+/// Struct field store (unknown field is a diagnostic).
 pub fn field_write(base: Value, name: &str, value: Value, span: Span) -> OpResult<()> {
     match base {
         Value::Struct(cell) => {

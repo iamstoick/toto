@@ -42,3 +42,37 @@ pub fn print_lines(lines: Array<string>) -> unit {
         println(l);
     }
 }
+
+unsafe extern "C" {
+    fn toto_rt_term_make_raw(fd: c_int) -> Array<int>;
+    fn toto_rt_term_restore(fd: c_int, saved: Array<int>) -> c_int;
+    fn toto_rt_term_last_error() -> string;
+}
+
+fn term_last_error() -> string {
+    return toto_rt_term_last_error();
+}
+
+/// Put the terminal behind `fd` (0 for standard input) into raw
+/// mode (no echo, no line buffering, no signals, single-byte
+/// reads) and return the previous settings as an opaque blob.
+/// Fails on non-terminals. Always restore with `term_restore`
+/// before exiting, or the user's terminal stays raw.
+pub fn term_make_raw(fd: int) -> Result<Array<int>, string> {
+    let saved = toto_rt_term_make_raw(fd);
+    let e = term_last_error();
+    if len(saved) == 0 && e != "" {
+        return Err(e);
+    }
+    return Ok(saved);
+}
+
+/// Restore terminal settings captured by `term_make_raw`. A blob
+/// from another platform is `Err` (never applied partially).
+pub fn term_restore(fd: int, saved: Array<int>) -> Result<int, string> {
+    let n = toto_rt_term_restore(fd, saved);
+    if n < 0 {
+        return Err(term_last_error());
+    }
+    return Ok(n);
+}

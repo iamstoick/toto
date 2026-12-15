@@ -28,6 +28,8 @@ pub struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
+    /// Fresh parser over `toks` (from `lex`) against `src`. The
+    /// `MAX_DEPTH` nesting cap is enforced during parsing, not here.
     pub fn new(toks: Vec<Token>, src: &'a str) -> Self {
         Self {
             toks,

@@ -22,10 +22,12 @@ pub struct ShadowStack {
 }
 
 impl ShadowStack {
+    /// Empty shadow stack.
     pub fn new() -> Self {
         Self { roots: Vec::new() }
     }
 
+    /// Replace the published root set wholesale.
     pub fn publish(&mut self, roots: Vec<GcRef>) {
         self.roots = roots;
     }
@@ -45,18 +47,22 @@ impl ShadowStack {
         self.roots.truncate(len);
     }
 
+    /// Drop all published roots.
     pub fn clear(&mut self) {
         self.roots.clear();
     }
 
+    /// Iterate the published roots (for the collector).
     pub fn iter(&self) -> impl Iterator<Item = GcRef> + '_ {
         self.roots.iter().copied()
     }
 
+    /// Number of published roots.
     pub fn len(&self) -> usize {
         self.roots.len()
     }
 
+    /// Whether no roots are published.
     pub fn is_empty(&self) -> bool {
         self.roots.is_empty()
     }

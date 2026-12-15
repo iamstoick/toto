@@ -186,6 +186,7 @@ pub struct Indexes {
 }
 
 impl Indexes {
+    /// Load the project + user registry indexes for `root`.
     pub fn load(root: &Path) -> Result<Self, PkgError> {
         let (project, user) = load_index_pair(root)?;
         Ok(Indexes { project, user })
@@ -196,6 +197,7 @@ impl Indexes {
         self.project.lookup(name).or_else(|| self.user.lookup(name))
     }
 
+    /// Test-only constructor from two in-memory indexes.
     #[cfg(test)]
     pub fn for_tests(project: Index, user: Index) -> Self {
         Indexes { project, user }

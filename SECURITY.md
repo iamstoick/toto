@@ -10,7 +10,14 @@ untrusted packages. Network surfaces (`net`, `tls`, `db`, `ldap`,
 defaults, plaintext refusal, chain verification); hostname
 verification for non-loopback TLS and LDAPS migration are tracked
 follow-ups, so treat non-loopback peers as untrusted until those
-land.
+land. `net_tcp_listen_any` / `net_udp_bind_any` are the explicit
+opt-in to a LAN-visible socket: a program that binds them accepts
+traffic from the whole local network, so they must only serve
+TLS (or pairing-gated) peers. The X11 adapter (`x11_fake_key` /
+`x11_fake_button` / `x11_fake_motion`) injects input as the
+invoking user — running a program with X11 access trusts it
+exactly as much as running it at all, so do not run untrusted
+programs on a machine where you care about input integrity.
 
 ## Where to report
 

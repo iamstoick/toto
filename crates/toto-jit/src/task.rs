@@ -3131,6 +3131,7 @@ pub struct JitRun {
 }
 
 impl JitRun {
+    /// Live task count on the run's scheduler.
     pub fn live_tasks(&self) -> usize {
         self.sched.live_tasks()
     }
@@ -3142,14 +3143,17 @@ impl JitRun {
         self.sched.shared()
     }
 
+    /// Cancel all tasks in the run.
     pub fn cancel(&self) {
         self.sched.cancel_all();
     }
 
+    /// Whether the run's thread has finished.
     pub fn is_finished(&self) -> bool {
         self.join.is_finished()
     }
 
+    /// Join the run thread, composing the scheduler outcome into a runtime outcome.
     pub fn join(self) -> toto_runtime::RtOutcome {
         match self.join.join() {
             Ok(outcome) => toto_runtime::compose(outcome, self.main_span),

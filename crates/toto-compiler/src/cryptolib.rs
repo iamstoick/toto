@@ -160,6 +160,7 @@ mod inner {
         }
     }
 
+    /// SHA-256, one-shot (system libcrypto; see the module header).
     pub fn sha256(data: &[u8]) -> Result<Vec<u8>, String> {
         unsafe { digest(EVP_sha256(), data, "sha256") }
     }
@@ -188,6 +189,7 @@ mod inner {
         }
     }
 
+    /// SHA-512, one-shot (system libcrypto; see the module header).
     pub fn sha512(data: &[u8]) -> Result<Vec<u8>, String> {
         unsafe { digest(EVP_sha512(), data, "sha512") }
     }
@@ -226,10 +228,12 @@ mod inner {
         }
     }
 
+    /// HMAC-SHA-256, one-shot.
     pub fn hmac256(key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
         unsafe { hmac_once(EVP_sha256(), key, data, "hmac_sha256") }
     }
 
+    /// HMAC-SHA-512, one-shot.
     pub fn hmac512(key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
         unsafe { hmac_once(EVP_sha512(), key, data, "hmac_sha512") }
     }
@@ -690,6 +694,7 @@ mod inner {
         }
     }
 
+    /// `n` cryptographically random bytes (`1..=65536`, via `RAND_bytes`).
     pub fn random_bytes(n: usize) -> Result<Vec<u8>, String> {
         if n == 0 || n > 65536 {
             return Err(format!("random: need 1-65536 bytes, got {n}"));
@@ -962,6 +967,7 @@ mod inner {
         }
     }
 
+    /// Linked library version string (`"unknown"` when unreadable).
     pub fn openssl_version() -> String {
         unsafe {
             let p = OpenSSL_version(0);

@@ -49,10 +49,12 @@ pub struct ThreadDumpFlag {
 }
 
 impl ThreadDumpFlag {
+    /// Flag a green-thread dump (set by the SIGUSR2 handler).
     pub fn request(&self) {
         self.requested.store(true, Ordering::Release);
     }
 
+    /// Take (and clear) a pending dump request, if any.
     pub fn take(&self) -> bool {
         self.requested.swap(false, Ordering::AcqRel)
     }

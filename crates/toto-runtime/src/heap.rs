@@ -20,6 +20,7 @@ pub struct GcRef {
 }
 
 impl GcRef {
+    /// Rebuild a handle from its slot index and generation (unchecked).
     pub fn from_parts(index: u32, generation: u32) -> Self {
         Self { index, generation }
     }
@@ -136,6 +137,7 @@ pub struct Heap {
 }
 
 impl Heap {
+    /// Empty non-moving mark-sweep heap.
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
@@ -148,6 +150,7 @@ impl Heap {
         }
     }
 
+    /// Point-in-time heap statistics snapshot.
     pub fn stats(&self) -> HeapStats {
         HeapStats {
             objects_live: self.live,
@@ -158,6 +161,7 @@ impl Heap {
         }
     }
 
+    /// Bytes allocated since the last collection (GC trigger input).
     pub fn bytes_since_gc(&self) -> u64 {
         self.bytes_since_gc
     }
@@ -198,11 +202,13 @@ impl Heap {
         self.insert(DescKind::Str, Payload::Str(v.to_string()), bytes)
     }
 
+    /// Allocate an array object, returning its handle.
     pub fn alloc_array(&mut self, elems: Vec<RtVal>) -> GcRef {
         let bytes = 32 + 16 * elems.len() as u64;
         self.insert(DescKind::Array, Payload::Array(elems), bytes)
     }
 
+    /// Allocate a named struct object, returning its handle.
     pub fn alloc_struct(&mut self, name: &str, fields: Vec<(String, RtVal)>) -> GcRef {
         let bytes = 32 + fields.iter().map(|(n, _)| 16 + n.len() as u64).sum::<u64>();
         self.insert(
@@ -251,16 +257,19 @@ impl Heap {
         }
     }
 
+    /// The payload behind a handle (`None` for stale/freed handles).
     pub fn get(&self, r: GcRef) -> Option<&Payload> {
         let i = self.resolve(r)?;
         self.slots[i].cell.as_ref().map(|(_, p)| p)
     }
 
+    /// Mutable access to the payload behind a handle.
     pub fn get_mut(&mut self, r: GcRef) -> Option<&mut Payload> {
         let i = self.resolve(r)?;
         self.slots[i].cell.as_mut().map(|(_, p)| p)
     }
 
+    /// The descriptor kind behind a handle.
     pub fn desc(&self, r: GcRef) -> Option<DescKind> {
         let i = self.resolve(r)?;
         self.slots[i].cell.as_ref().map(|(h, _)| h.desc)

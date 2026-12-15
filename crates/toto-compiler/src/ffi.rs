@@ -310,11 +310,14 @@ pub const LINKED: &[&str] = &[
     "toto_rt_net_resolve",
     "toto_rt_net_connect_ip",
     "toto_rt_net_listen",
+    "toto_rt_net_listen_any",
     "toto_rt_net_accept",
     "toto_rt_net_send",
     "toto_rt_net_recv",
     "toto_rt_net_close",
     "toto_rt_net_udp_bind",
+    "toto_rt_net_udp_join_group",
+    "toto_rt_net_udp_bind_any",
     "toto_rt_net_udp_send_to",
     "toto_rt_net_udp_recv_from",
     "toto_rt_net_udp_peer_host",
@@ -360,6 +363,20 @@ pub const LINKED: &[&str] = &[
     "toto_rt_gzip_compress",
     "toto_rt_gzip_decompress",
     "toto_rt_gzip_last_error",
+    "toto_rt_str_encode_utf8",
+    "toto_rt_str_decode_utf8",
+    "toto_rt_term_make_raw",
+    "toto_rt_term_restore",
+    "toto_rt_term_last_error",
+    "toto_rt_str_last_error",
+    "toto_rt_x11_open",
+    "toto_rt_x11_close",
+    "toto_rt_x11_has_xtest",
+    "toto_rt_x11_fake_key",
+    "toto_rt_x11_fake_button",
+    "toto_rt_x11_fake_motion",
+    "toto_rt_x11_keysym_to_keycode",
+    "toto_rt_x11_last_error",
     // Wave 2 Stage 3 context + clock + structured logging
     // (unix-only — same gate as sockets/crypto/TLS: the executor
     // owns the per-task slot, the interpreter a thread-local; the
@@ -427,11 +444,14 @@ const POSIX_ONLY: &[&str] = &[
     "toto_rt_net_resolve",
     "toto_rt_net_connect_ip",
     "toto_rt_net_listen",
+    "toto_rt_net_listen_any",
     "toto_rt_net_accept",
     "toto_rt_net_send",
     "toto_rt_net_recv",
     "toto_rt_net_close",
     "toto_rt_net_udp_bind",
+    "toto_rt_net_udp_join_group",
+    "toto_rt_net_udp_bind_any",
     "toto_rt_net_udp_send_to",
     "toto_rt_net_udp_recv_from",
     "toto_rt_net_udp_peer_host",
@@ -464,6 +484,20 @@ const POSIX_ONLY: &[&str] = &[
     "toto_rt_gzip_compress",
     "toto_rt_gzip_decompress",
     "toto_rt_gzip_last_error",
+    "toto_rt_str_encode_utf8",
+    "toto_rt_str_decode_utf8",
+    "toto_rt_term_make_raw",
+    "toto_rt_term_restore",
+    "toto_rt_term_last_error",
+    "toto_rt_str_last_error",
+    "toto_rt_x11_open",
+    "toto_rt_x11_close",
+    "toto_rt_x11_has_xtest",
+    "toto_rt_x11_fake_key",
+    "toto_rt_x11_fake_button",
+    "toto_rt_x11_fake_motion",
+    "toto_rt_x11_keysym_to_keycode",
+    "toto_rt_x11_last_error",
     "toto_rt_clock_monotonic_ms",
     "toto_rt_ctx_begin",
     "toto_rt_ctx_add",
@@ -499,6 +533,8 @@ const POSIX_ONLY: &[&str] = &[
     "toto_rt_env_has",
 ];
 
+/// Whether the `toto_rt_*` foreign name is allowlisted for this
+/// platform (POSIX-only names refuse on Windows via `E0301`).
 pub fn is_linked(name: &str) -> bool {
     #[cfg(windows)]
     if POSIX_ONLY.contains(&name) {
@@ -932,6 +968,20 @@ fn call_inner(
             }
         }
         #[cfg(unix)]
+        "toto_rt_net_listen_any" => {
+            let port = int_arg(&args[0], &sig.params[0].1, span)? as u16;
+            match crate::netsys::listen_any(port) {
+                Ok(fd) => {
+                    set_net_error(None);
+                    Ok(Value::Int(fd as i64))
+                }
+                Err(e) => {
+                    set_net_error(Some(e));
+                    Ok(Value::Int(-1))
+                }
+            }
+        }
+        #[cfg(unix)]
         "toto_rt_net_accept" => {
             let fd = int_arg(&args[0], &sig.params[0].1, span)? as c_int;
             match crate::netsys::accept_blocking(fd) {
@@ -1008,6 +1058,205 @@ fn call_inner(
                 }
             }
         }
+        #[cfg(unix)]
+        "toto_rt_net_udp_bind_any" => {
+            let port = int_arg(&args[0], &sig.params[0].1, span)? as u16;
+            match crate::netsys::bind_udp_any(port) {
+                Ok(fd) => {
+                    set_net_error(None);
+                    Ok(Value::Int(fd as i64))
+                }
+                Err(e) => {
+                    set_net_error(Some(e));
+                    Ok(Value::Int(-1))
+                }
+            }
+        }
+        #[cfg(unix)]
+        "toto_rt_net_udp_join_group" => {
+            let fd = int_arg(&args[0], &sig.params[0].1, span)? as c_int;
+            let group = match &args[1] {
+                Value::Str(s) => match crate::netsys::parse_ipv4_quad(s) {
+                    Ok(g) => g,
+                    Err(e) => return Err(fail("E0308", e, span)),
+                },
+                other => {
+                    return Err(fail(
+                        "E0308",
+                        format!(
+                            "cannot join {} as a multicast group (need a dotted-quad string)",
+                            other.type_name()
+                        ),
+                        span,
+                    ));
+                }
+            };
+            match crate::netsys::udp_join_group(fd, group) {
+                Ok(()) => {
+                    set_net_error(None);
+                    Ok(Value::Int(0))
+                }
+                Err(e) => {
+                    set_net_error(Some(e));
+                    Ok(Value::Int(-1))
+                }
+            }
+        }
+        #[cfg(unix)]
+        "toto_rt_term_make_raw" => {
+            let fd = int_arg(&args[0], &sig.params[0].1, span)? as c_int;
+            match crate::netsys::term_make_raw(fd) {
+                Ok(saved) => {
+                    set_term_error(None);
+                    Ok(bytes_value_gzip(saved))
+                }
+                Err(e) => {
+                    set_term_error(Some(e));
+                    Ok(bytes_value_gzip(Vec::new()))
+                }
+            }
+        }
+        #[cfg(unix)]
+        "toto_rt_term_restore" => {
+            let fd = int_arg(&args[0], &sig.params[0].1, span)? as c_int;
+            let saved = bytes_arg_str(&args[1], span)?;
+            match crate::netsys::term_restore(fd, &saved) {
+                Ok(()) => {
+                    set_term_error(None);
+                    Ok(Value::Int(0))
+                }
+                Err(e) => {
+                    set_term_error(Some(e));
+                    Ok(Value::Int(-1))
+                }
+            }
+        }
+        #[cfg(unix)]
+        "toto_rt_term_last_error" => Ok(Value::Str(std::rc::Rc::new(take_term_error()))),
+        // X11 input injection (Linux-only): local-socket Xlib calls,
+        // run inline like crypto (never blocking, never parking).
+        // Handles are opaque `u64`s; unknown handles fail loudly.
+        #[cfg(target_os = "linux")]
+        "toto_rt_x11_open" => {
+            let display = match &args[0] {
+                Value::Str(s) if s.is_empty() => None,
+                Value::Str(s) => Some(s.to_string()),
+                other => {
+                    return Err(fail(
+                        "E0308",
+                        format!(
+                            "cannot open X display from {} (need a string)",
+                            other.type_name()
+                        ),
+                        span,
+                    ));
+                }
+            };
+            match crate::xinput::open(display.as_deref()) {
+                Ok(h) => {
+                    set_x11_error(None);
+                    Ok(Value::Int(h as i64))
+                }
+                Err(e) => {
+                    set_x11_error(Some(e));
+                    Ok(Value::Int(-1))
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        "toto_rt_x11_close" => {
+            let handle = int_arg(&args[0], &sig.params[0].1, span)? as u64;
+            match crate::xinput::close(handle) {
+                Ok(()) => {
+                    set_x11_error(None);
+                    Ok(Value::Int(0))
+                }
+                Err(e) => {
+                    set_x11_error(Some(e));
+                    Ok(Value::Int(-1))
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        "toto_rt_x11_has_xtest" => {
+            let handle = int_arg(&args[0], &sig.params[0].1, span)? as u64;
+            match crate::xinput::has_xtest(handle) {
+                Ok(present) => {
+                    set_x11_error(None);
+                    Ok(Value::Int(i64::from(present)))
+                }
+                Err(e) => {
+                    set_x11_error(Some(e));
+                    Ok(Value::Int(-1))
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        "toto_rt_x11_fake_key" => {
+            let handle = int_arg(&args[0], &sig.params[0].1, span)? as u64;
+            let code = int_arg(&args[1], &sig.params[1].1, span)? as u32;
+            let press = int_arg(&args[2], &sig.params[2].1, span)? != 0;
+            match crate::xinput::fake_key(handle, code, press) {
+                Ok(()) => {
+                    set_x11_error(None);
+                    Ok(Value::Int(0))
+                }
+                Err(e) => {
+                    set_x11_error(Some(e));
+                    Ok(Value::Int(-1))
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        "toto_rt_x11_fake_button" => {
+            let handle = int_arg(&args[0], &sig.params[0].1, span)? as u64;
+            let button = int_arg(&args[1], &sig.params[1].1, span)? as u32;
+            let press = int_arg(&args[2], &sig.params[2].1, span)? != 0;
+            match crate::xinput::fake_button(handle, button, press) {
+                Ok(()) => {
+                    set_x11_error(None);
+                    Ok(Value::Int(0))
+                }
+                Err(e) => {
+                    set_x11_error(Some(e));
+                    Ok(Value::Int(-1))
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        "toto_rt_x11_fake_motion" => {
+            let handle = int_arg(&args[0], &sig.params[0].1, span)? as u64;
+            let screen = int_arg(&args[1], &sig.params[1].1, span)? as i32;
+            let x = int_arg(&args[2], &sig.params[2].1, span)? as i32;
+            let y = int_arg(&args[3], &sig.params[3].1, span)? as i32;
+            match crate::xinput::fake_motion(handle, screen, x, y) {
+                Ok(()) => {
+                    set_x11_error(None);
+                    Ok(Value::Int(0))
+                }
+                Err(e) => {
+                    set_x11_error(Some(e));
+                    Ok(Value::Int(-1))
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        "toto_rt_x11_keysym_to_keycode" => {
+            let handle = int_arg(&args[0], &sig.params[0].1, span)? as u64;
+            let keysym = int_arg(&args[1], &sig.params[1].1, span)? as u64;
+            match crate::xinput::keysym_to_keycode(handle, keysym) {
+                Ok(code) => {
+                    set_x11_error(None);
+                    Ok(Value::Int(code as i64))
+                }
+                Err(e) => {
+                    set_x11_error(Some(e));
+                    Ok(Value::Int(-1))
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        "toto_rt_x11_last_error" => Ok(Value::Str(std::rc::Rc::new(take_x11_error()))),
         #[cfg(unix)]
         "toto_rt_net_udp_send_to" => {
             let fd = int_arg(&args[0], &sig.params[0].1, span)? as c_int;
@@ -1531,6 +1780,41 @@ fn call_inner(
         }
         #[cfg(unix)]
         "toto_rt_gzip_last_error" => Ok(Value::Str(std::rc::Rc::new(take_gzip_error()))),
+        // UTF-8 string/bytes codec (pure Rust; works in the JIT/AOT
+        // generic foreign path too, unlike the blocking surfaces).
+        #[cfg(unix)]
+        "toto_rt_str_encode_utf8" => {
+            let s = match &args[0] {
+                Value::Str(s) => s.to_string(),
+                other => {
+                    return Err(fail(
+                        "E0308",
+                        format!(
+                            "cannot encode {} as UTF-8 (need a string)",
+                            other.type_name()
+                        ),
+                        span,
+                    ));
+                }
+            };
+            Ok(bytes_value_gzip(crate::strcodec::str_encode_utf8(&s)))
+        }
+        #[cfg(unix)]
+        "toto_rt_str_decode_utf8" => {
+            let buf = bytes_arg_str(&args[0], span)?;
+            match crate::strcodec::str_decode_utf8(&buf) {
+                Ok(out) => {
+                    set_str_error(None);
+                    Ok(Value::Str(std::rc::Rc::new(out)))
+                }
+                Err(e) => {
+                    set_str_error(Some(e));
+                    Ok(Value::Str(std::rc::Rc::new(String::new())))
+                }
+            }
+        }
+        #[cfg(unix)]
+        "toto_rt_str_last_error" => Ok(Value::Str(std::rc::Rc::new(take_str_error()))),
         // Wave 2 Stage 3 context + clock + structured logging
         // (interpreter path: the sequential engine has no scopes
         // and no suspension points, so deadlines are carried here —
@@ -2082,6 +2366,64 @@ fn take_gzip_error() -> String {
     GZIP_LAST_ERROR.with(|s| s.borrow_mut().take().unwrap_or_default())
 }
 
+// Interpreter-side UTF-8 codec error slot: same discipline as the
+// net/crypto/gzip slots, kept separate so interleaved calls in one
+// task never clobber each other's `last_error`.
+#[cfg(unix)]
+thread_local! {
+    static STR_LAST_ERROR: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(unix)]
+fn set_str_error(msg: Option<String>) {
+    STR_LAST_ERROR.with(|s| *s.borrow_mut() = msg);
+}
+
+#[cfg(unix)]
+fn take_str_error() -> String {
+    STR_LAST_ERROR.with(|s| s.borrow_mut().take().unwrap_or_default())
+}
+
+// Interpreter-side terminal error slot: same discipline as the
+// net/crypto/gzip slots, kept separate so interleaved calls in one
+// task never clobber each other's `last_error`.
+#[cfg(unix)]
+thread_local! {
+    static TERM_LAST_ERROR: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(unix)]
+fn set_term_error(msg: Option<String>) {
+    TERM_LAST_ERROR.with(|s| *s.borrow_mut() = msg);
+}
+
+#[cfg(unix)]
+fn take_term_error() -> String {
+    TERM_LAST_ERROR.with(|s| s.borrow_mut().take().unwrap_or_default())
+}
+
+// Interpreter-side X11 error slot: same discipline as the other
+// surfaces, kept separate so interleaved calls in one task never
+// clobber each other's `last_error`. Unix + Linux-only surface
+// (Xlib has no macOS/Windows counterpart here).
+#[cfg(target_os = "linux")]
+thread_local! {
+    static X11_LAST_ERROR: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "linux")]
+fn set_x11_error(msg: Option<String>) {
+    X11_LAST_ERROR.with(|s| *s.borrow_mut() = msg);
+}
+
+#[cfg(target_os = "linux")]
+fn take_x11_error() -> String {
+    X11_LAST_ERROR.with(|s| s.borrow_mut().take().unwrap_or_default())
+}
+
 // Interpreter-side context slot (Wave 2, Stage 3): the sequential
 // engine runs one task, so its "current context" is a thread-local.
 // Same shape as the executor's per-task slot (`ctxlog::CtxSlot`)
@@ -2172,6 +2514,42 @@ fn bytes_value_gzip(bytes: Vec<u8>) -> Value {
     Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
         bytes.into_iter().map(|b| Value::Int(b as i64)).collect(),
     )))
+}
+
+/// `Array<int>` to call-duration bytes for the UTF-8 codec
+/// (elements 0–255; anything else is a clean E0308). Same
+/// call-duration copy discipline as the gzip helper.
+#[cfg(unix)]
+fn bytes_arg_str(v: &Value, span: Span) -> Result<Vec<u8>, (Diag, Vec<crate::interp::TraceFrame>)> {
+    match v {
+        Value::Array(elems) => {
+            let mut out = Vec::with_capacity(elems.borrow().len());
+            for e in elems.borrow().iter() {
+                match e {
+                    Value::Int(n) if (0..=255).contains(n) => out.push(*n as u8),
+                    other => {
+                        return Err(fail(
+                            "E0308",
+                            format!(
+                                "cannot pass {} as UTF-8 bytes (elements must be ints 0-255)",
+                                other.type_name()
+                            ),
+                            span,
+                        ));
+                    }
+                }
+            }
+            Ok(out)
+        }
+        other => Err(fail(
+            "E0308",
+            format!(
+                "cannot pass {} as UTF-8 bytes (want Array<int>)",
+                other.type_name()
+            ),
+            span,
+        )),
+    }
 }
 
 /// A Toto `Array<int>` to call-duration bytes (Wave 1 amendment

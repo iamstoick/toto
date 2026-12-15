@@ -1,8 +1,9 @@
 //! `gzv.std/ffi` — C ABI surface (Phase 5, Stage 3).
 //!
-//! Safe Toto wrappers over the 18 linked foreign symbols (real libc /
-//! libm plus the `toto_rt_*` runtime helpers; see `docs/ffi.md` for the
-//! per-binding contract). Every wrapper documents who owns what:
+//! Safe Toto wrappers over the linked foreign symbols (real libc /
+//! libm / libX11+libXtst on Linux, plus the `toto_rt_*` runtime
+//! helpers; see `docs/ffi.md` for the per-binding contract).
+//! Every wrapper documents who owns what:
 //!
 //! - Strings cross as fresh NUL-copies, rooted for exactly the call.
 //!   The C side never retains them; the copy dies on return.
@@ -188,4 +189,86 @@ fn c_read_file(path: string) -> Result<string, string> {
         return Err("close failed");
     }
     return Ok(acc);
+}
+
+unsafe extern "C" {
+    fn toto_rt_x11_open(display: *c_char) -> c_int;
+    fn toto_rt_x11_close(handle: c_int) -> c_int;
+    fn toto_rt_x11_has_xtest(handle: c_int) -> c_int;
+    fn toto_rt_x11_fake_key(handle: c_int, keycode: c_int, press: c_int) -> c_int;
+    fn toto_rt_x11_fake_button(handle: c_int, button: c_int, press: c_int) -> c_int;
+    fn toto_rt_x11_fake_motion(handle: c_int, screen: c_int, x: c_int, y: c_int) -> c_int;
+    fn toto_rt_x11_keysym_to_keycode(handle: c_int, keysym: c_long) -> c_int;
+    fn toto_rt_x11_last_error() -> string;
+}
+
+fn x11_last_error() -> string {
+    return toto_rt_x11_last_error();
+}
+
+/// X11 errors surface as `Err(message)`; success codes collapse to
+/// `Ok(0)` (the payload, if any, comes back through the explicit
+/// out value, never the status).
+fn x11_ok(rc: int) -> Result<int, string> {
+    if rc < 0 {
+        return Err(x11_last_error());
+    }
+    return Ok(0);
+}
+
+/// Open an X display (`""` means `$DISPLAY`). Returns a small
+/// integer handle — never a raw pointer — to pass to the other
+/// `x11_*` calls. Fails loudly when there is no X server (notably
+/// on Wayland: X11 injection needs an X server or Xwayland, never
+/// a native Wayland compositor).
+fn x11_open(display: string) -> Result<int, string> {
+    let h = toto_rt_x11_open(display);
+    if h < 0 {
+        return Err(x11_last_error());
+    }
+    return Ok(h);
+}
+
+/// Close a display. Unknown or already-closed handles are `Err`.
+fn x11_close(handle: int) -> Result<int, string> {
+    return x11_ok(toto_rt_x11_close(handle));
+}
+
+/// Whether the server supports the XTEST extension. Check this
+/// before injecting: without XTEST every fake event fails.
+fn x11_has_xtest(handle: int) -> Result<int, string> {
+    let present = toto_rt_x11_has_xtest(handle);
+    if present < 0 {
+        return Err(x11_last_error());
+    }
+    return Ok(present);
+}
+
+/// Inject a key press (`press` nonzero) or release by keycode, then
+/// flush. Keycodes are server-layout positions, not characters:
+/// map with `x11_keysym_to_keycode` first.
+fn x11_fake_key(handle: int, keycode: int, press: int) -> Result<int, string> {
+    return x11_ok(toto_rt_x11_fake_key(handle, keycode, press));
+}
+
+/// Inject a pointer button press (`press` nonzero) or release (1 =
+/// left, 2 = middle, 3 = right), then flush.
+fn x11_fake_button(handle: int, button: int, press: int) -> Result<int, string> {
+    return x11_ok(toto_rt_x11_fake_button(handle, button, press));
+}
+
+/// Move the pointer to (`x`, `y`) on `screen`, then flush.
+fn x11_fake_motion(handle: int, screen: int, x: int, y: int) -> Result<int, string> {
+    return x11_ok(toto_rt_x11_fake_motion(handle, screen, x, y));
+}
+
+/// Map a keysym (non-negative) to the server's keycode for the
+/// current layout. Returns 0 when unmapped — callers must not send
+/// keycode 0 (it is not a real key).
+fn x11_keysym_to_keycode(handle: int, keysym: int) -> Result<int, string> {
+    let code = toto_rt_x11_keysym_to_keycode(handle, keysym);
+    if code < 0 {
+        return Err(x11_last_error());
+    }
+    return Ok(code);
 }

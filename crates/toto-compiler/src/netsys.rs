@@ -99,6 +99,59 @@ unsafe extern "C" {
     #[cfg(target_os = "macos")]
     #[link_name = "ioctl"]
     fn libc_ioctl(fd: c_int, req: c_ulong, arg: *mut c_int) -> c_int;
+    #[link_name = "tcgetattr"]
+    fn libc_tcgetattr(fd: c_int, t: *mut Termios) -> c_int;
+    #[link_name = "tcsetattr"]
+    fn libc_tcsetattr(fd: c_int, opt: c_int, t: *const Termios) -> c_int;
+}
+
+// Terminal settings, laid out exactly like the platform `struct
+// termios` (verified against glibc bits/termios.h and macOS
+// sys/termios.h; only the fields raw mode touches are named).
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct Termios {
+    iflag: u32,
+    oflag: u32,
+    cflag: u32,
+    lflag: u32,
+    line: u8,
+    cc: [u8; 32],
+    ispeed: u32,
+    ospeed: u32,
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct Termios {
+    iflag: u64,
+    oflag: u64,
+    cflag: u64,
+    lflag: u64,
+    cc: [u8; 20],
+    ispeed: u64,
+    ospeed: u64,
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[repr(C)]
+struct Termios {
+    iflag: u32,
+    oflag: u32,
+    cflag: u32,
+    lflag: u32,
+    line: u8,
+    cc: [u8; 32],
+    ispeed: u32,
+    ospeed: u32,
+}
+
+/// IPv4 multicast membership request (`struct ip_mreq`: group +
+/// interface addresses; identical layout on Linux and macOS).
+#[repr(C)]
+struct IpMreq {
+    multi: [u8; 4],
+    iface: [u8; 4],
 }
 
 // Symbol shim: the real symbols are `socket`, `bind`, … — declared
@@ -223,6 +276,16 @@ fn bind_loopback_socket(ty: c_int, port: u16) -> Result<c_int, String> {
     Ok(fd)
 }
 
+/// Bind on all local IPv4 interfaces (`0.0.0.0`, opt-in LAN surface).
+fn bind_any_socket(ty: c_int, port: u16) -> Result<c_int, String> {
+    let fd = socket_of(ty)?;
+    if let Err(e) = bind_any(fd, port) {
+        let _ = close(fd);
+        return Err(e);
+    }
+    Ok(fd)
+}
+
 /// `socket` + `bind(127.0.0.1:port)` + `listen` (interpreter path;
 /// the executor inlines the same steps before its first park).
 pub fn listen_loopback(port: u16) -> Result<c_int, String> {
@@ -234,9 +297,174 @@ pub fn listen_loopback(port: u16) -> Result<c_int, String> {
     Ok(fd)
 }
 
+/// `socket` + `bind(0.0.0.0:port)` + `listen`: the opt-in LAN
+/// surface. Prefer the loopback bind unless the program must serve
+/// the local network (see `bind_any` for the trust note).
+pub fn listen_any(port: u16) -> Result<c_int, String> {
+    let fd = bind_any_socket(1, port)?;
+    if let Err(e) = listen(fd) {
+        let _ = close(fd);
+        return Err(e);
+    }
+    Ok(fd)
+}
+
 /// `socket` + `bind(127.0.0.1:port)` for UDP (no listen).
 pub fn bind_udp_loopback(port: u16) -> Result<c_int, String> {
     bind_loopback_socket(2, port)
+}
+
+/// `socket` + `bind(0.0.0.0:port)` for UDP (no listen): the opt-in
+/// LAN surface, e.g. for mDNS query sockets that must receive
+/// unicast replies on a LAN-visible port.
+pub fn bind_udp_any(port: u16) -> Result<c_int, String> {
+    bind_any_socket(2, port)
+}
+
+/// Parse a dotted-quad IPv4 literal into 4 bytes (multicast group
+/// parsing without a resolver round-trip).
+pub fn parse_ipv4_quad(s: &str) -> Result<[u8; 4], String> {
+    let mut out = [0u8; 4];
+    let mut parts = s.split('.');
+    for slot in out.iter_mut() {
+        match parts.next().map(str::parse::<u8>) {
+            Some(Ok(b)) => *slot = b,
+            _ => return Err(format!("invalid IPv4 address {s:?}")),
+        }
+    }
+    if parts.next().is_some() {
+        return Err(format!("invalid IPv4 address {s:?}"));
+    }
+    Ok(out)
+}
+
+/// Join an IPv4 multicast group on `fd` (`IP_ADD_MEMBERSHIP`,
+/// interface `INADDR_ANY`). Closing `fd` leaves the group
+/// automatically; there is no separate leave call.
+pub fn udp_join_group(fd: c_int, group: [u8; 4]) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    const IP_ADD_MEMBERSHIP: c_int = 35;
+    #[cfg(target_os = "macos")]
+    const IP_ADD_MEMBERSHIP: c_int = 12;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    const IP_ADD_MEMBERSHIP: c_int = 35;
+    // IPPROTO_IP is 0 on both platforms.
+    let req = IpMreq {
+        multi: group,
+        iface: [0, 0, 0, 0],
+    };
+    // SAFETY: `req` outlives the call; the kernel copies it in.
+    let r = unsafe {
+        libc_setsockopt(
+            fd,
+            0,
+            IP_ADD_MEMBERSHIP,
+            &req as *const IpMreq as *const c_void,
+            std::mem::size_of::<IpMreq>() as u32,
+        )
+    };
+    if r < 0 { Err(last_error()) } else { Ok(()) }
+}
+
+// cfmakeraw(3) flag sets, per platform (glibc and Darwin values;
+// only the flags raw mode touches are listed).
+#[cfg(target_os = "linux")]
+mod raw_flags {
+    pub const IFLAG_OFF: u64 = 0x1 | 0x2 | 0x8 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200;
+    pub const OFLAG_OFF: u64 = 0x1;
+    pub const LFLAG_OFF: u64 = 0x8 | 0x40 | 0x2 | 0x1 | 0x8000;
+    pub const CSIZE_MASK: u64 = 0x30;
+    pub const CS8_BITS: u64 = 0x30;
+    pub const PARENB_BIT: u64 = 0x100;
+    pub const VMIN_IDX: usize = 6;
+    pub const VTIME_IDX: usize = 5;
+}
+
+#[cfg(not(target_os = "linux"))]
+mod raw_flags {
+    pub const IFLAG_OFF: u64 = 0x1 | 0x2 | 0x8 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200;
+    pub const OFLAG_OFF: u64 = 0x1;
+    pub const LFLAG_OFF: u64 = 0x8 | 0x10 | 0x100 | 0x80 | 0x4000;
+    pub const CSIZE_MASK: u64 = 0x300;
+    pub const CS8_BITS: u64 = 0x300;
+    pub const PARENB_BIT: u64 = 0x1000;
+    #[cfg(target_os = "macos")]
+    pub const VMIN_IDX: usize = 16;
+    #[cfg(target_os = "macos")]
+    pub const VTIME_IDX: usize = 17;
+    #[cfg(not(target_os = "macos"))]
+    pub const VMIN_IDX: usize = 6;
+    #[cfg(not(target_os = "macos"))]
+    pub const VTIME_IDX: usize = 5;
+}
+
+/// Apply cfmakeraw-equivalent settings in place: no echo, no
+/// canonical line buffering, no signals, 8-bit chars, reads return
+/// after a single byte (`VMIN=1, VTIME=0`).
+fn apply_raw(t: &mut Termios) {
+    use raw_flags as f;
+    t.iflag = ((t.iflag as u64) & !f::IFLAG_OFF) as _;
+    t.oflag = ((t.oflag as u64) & !f::OFLAG_OFF) as _;
+    t.lflag = ((t.lflag as u64) & !f::LFLAG_OFF) as _;
+    t.cflag = ((((t.cflag as u64) & !f::CSIZE_MASK) & !f::PARENB_BIT) | f::CS8_BITS) as _;
+    t.cc[f::VMIN_IDX] = 1;
+    t.cc[f::VTIME_IDX] = 0;
+}
+
+fn termios_to_bytes(t: &Termios) -> Vec<u8> {
+    // SAFETY: plain-old-data struct; the byte copy is exact-size.
+    unsafe {
+        std::slice::from_raw_parts(
+            t as *const Termios as *const u8,
+            std::mem::size_of::<Termios>(),
+        )
+        .to_vec()
+    }
+}
+
+/// Snapshot size of the opaque terminal-settings blob.
+pub fn termios_blob_len() -> usize {
+    std::mem::size_of::<Termios>()
+}
+
+/// Put the terminal behind `fd` into raw mode, returning the previous
+/// settings as an opaque blob for `term_restore`. Fails loudly on
+/// non-terminals (not a tty is an error, never a silent no-op).
+pub fn term_make_raw(fd: c_int) -> Result<Vec<u8>, String> {
+    // SAFETY: `t` is a live, correctly laid out struct.
+    let mut t: Termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc_tcgetattr(fd, &mut t) } < 0 {
+        return Err(last_error());
+    }
+    let saved = termios_to_bytes(&t);
+    apply_raw(&mut t);
+    // SAFETY: `t` is live; TCSANOW (0) applies immediately.
+    if unsafe { libc_tcsetattr(fd, 0, &t) } < 0 {
+        return Err(last_error());
+    }
+    Ok(saved)
+}
+
+/// Restore terminal settings previously captured by `term_make_raw`.
+/// A blob of the wrong size is an error (never applied partially).
+pub fn term_restore(fd: c_int, saved: &[u8]) -> Result<(), String> {
+    if saved.len() != std::mem::size_of::<Termios>() {
+        return Err("terminal settings blob has the wrong size".to_string());
+    }
+    // SAFETY: length-checked above; the copy fills the whole struct.
+    let mut t: Termios = unsafe { std::mem::zeroed() };
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            saved.as_ptr(),
+            &mut t as *mut Termios as *mut u8,
+            saved.len(),
+        );
+    }
+    // SAFETY: `t` is fully initialized from a previous snapshot.
+    if unsafe { libc_tcsetattr(fd, 0, &t) } < 0 {
+        return Err(last_error());
+    }
+    Ok(())
 }
 
 /// Render a peer sockaddr (from `recvfrom`) as a numeric host string.
@@ -327,12 +555,14 @@ pub fn udp_recv_from(fd: c_int, max: usize) -> Result<(Vec<u8>, String, u16), St
 /// when no datagram waits, or a loud failure. Empty datagrams are
 /// real data (`Got` with an empty vec), never shutdown — UDP has
 /// no orderly-close signal.
+#[derive(Debug)]
 pub enum UdpRecvOutcome {
     Got(Vec<u8>, String, u16),
     WouldBlock,
     Failed(String),
 }
 
+/// One nonblocking UDP receive (`WouldBlock` instead of stalling).
 pub fn udp_recv_from_nb(fd: c_int, max: usize) -> UdpRecvOutcome {
     let mut buf = vec![0u8; max.max(1)];
     let mut addr = [0u8; 64];
@@ -405,6 +635,7 @@ static UDP_PEERS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<c_int, (String, u16)>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
+/// Remember the connected peer of a UDP fd (for reply routing).
 pub fn record_peer(fd: c_int, host: String, port: u16) {
     UDP_PEERS
         .lock()
@@ -412,10 +643,12 @@ pub fn record_peer(fd: c_int, host: String, port: u16) {
         .insert(fd, (host, port));
 }
 
+/// The recorded peer of a UDP fd, if any.
 pub fn lookup_peer(fd: c_int) -> Option<(String, u16)> {
     UDP_PEERS.lock().expect("peer table lock").get(&fd).cloned()
 }
 
+/// Drop a UDP fd's recorded peer (on close).
 pub fn forget_peer(fd: c_int) {
     UDP_PEERS.lock().expect("peer table lock").remove(&fd);
 }
@@ -575,9 +808,9 @@ pub fn set_nonblocking(fd: c_int) -> Result<(), String> {
     if r < 0 { Err(last_error()) } else { Ok(()) }
 }
 
-/// Bind to loopback with `SO_REUSEADDR` (tests re-bind the same
-/// port across runs and suites).
-pub fn bind_loopback(fd: c_int, port: u16) -> Result<(), String> {
+/// Set `SO_REUSEADDR` on a socket about to be bound (tests re-bind
+/// the same port across runs and suites).
+fn set_reuseaddr(fd: c_int) -> Result<(), String> {
     let one: c_int = 1;
     // Socket-option levels differ: SOL_SOCKET=1, SO_REUSEADDR=2 on
     // Linux; SOL_SOCKET=0xffff, SO_REUSEADDR=0x4 on macOS (verified
@@ -599,13 +832,41 @@ pub fn bind_loopback(fd: c_int, port: u16) -> Result<(), String> {
             4,
         )
     };
-    if r < 0 {
-        return Err(last_error());
-    }
-    let (addr, len) = sockaddr_loopback_v4(port)?;
+    if r < 0 { Err(last_error()) } else { Ok(()) }
+}
+
+/// Bind `fd` to a prepared sockaddr.
+fn bind_sockaddr(fd: c_int, addr: (Vec<u8>, u32)) -> Result<(), String> {
+    let (addr, len) = addr;
     // SAFETY: `addr` outlives the call; the kernel copies it in.
     let r = unsafe { libc_bind(fd, addr.as_ptr() as *const c_void, len) };
     if r < 0 { Err(last_error()) } else { Ok(()) }
+}
+
+/// `sockaddr` for all local IPv4 interfaces (`0.0.0.0`).
+pub fn sockaddr_any_v4(port: u16) -> Result<(Vec<u8>, u32), String> {
+    parse_numeric_host("0.0.0.0", port)
+}
+
+/// Bind to loopback with `SO_REUSEADDR` (tests re-bind the same
+/// port across runs and suites).
+pub fn bind_loopback(fd: c_int, port: u16) -> Result<(), String> {
+    set_reuseaddr(fd)?;
+    let addr = sockaddr_loopback_v4(port)?;
+    bind_sockaddr(fd, addr)
+}
+
+/// Bind to all local IPv4 interfaces with `SO_REUSEADDR`.
+///
+/// Trust note: a bound all-interfaces socket accepts connections
+/// from the whole local network, not just this machine. Toto
+/// programs must treat it as the public surface: require TLS with
+/// hostname verification (or at minimum pairing-gated plaintext)
+/// before trusting anything a peer sends.
+pub fn bind_any(fd: c_int, port: u16) -> Result<(), String> {
+    set_reuseaddr(fd)?;
+    let addr = sockaddr_any_v4(port)?;
+    bind_sockaddr(fd, addr)
 }
 
 /// `listen` with a modest backlog (test/small-service scale).
@@ -631,6 +892,7 @@ pub enum AcceptOutcome {
     Failed(String),
 }
 
+/// One nonblocking `accept` (`WouldBlock` instead of stalling).
 pub fn accept_nonblocking(listener: c_int) -> AcceptOutcome {
     // SAFETY: NULL addr/len; nonblocking fd, so this never stalls.
     let fd = unsafe { libc_accept(listener, std::ptr::null_mut(), std::ptr::null_mut()) };
@@ -656,6 +918,8 @@ pub enum ConnectOutcome {
     Failed(String),
 }
 
+/// Start a nonblocking connect to a numeric `ip:port` (`InProgress`
+/// means the poller watches for completion; `Connected` is immediate).
 pub fn connect_start(fd: c_int, ip: &str, port: u16) -> ConnectOutcome {
     let (addr, len) = match parse_numeric_host(ip, port) {
         Ok(a) => a,
@@ -739,6 +1003,7 @@ pub enum RecvOutcome {
     Failed(String),
 }
 
+/// One nonblocking `send` (SIGPIPE-suppressed on Linux).
 pub fn send_nonblocking(fd: c_int, buf: &[u8]) -> SendOutcome {
     if buf.is_empty() {
         return SendOutcome::Wrote(0);
@@ -763,6 +1028,7 @@ pub fn send_nonblocking(fd: c_int, buf: &[u8]) -> SendOutcome {
     }
 }
 
+/// One nonblocking `recv` (`Closed` on orderly shutdown).
 pub fn recv_nonblocking(fd: c_int, max: usize) -> RecvOutcome {
     let mut buf = vec![0u8; max.max(1)];
     // SAFETY: `buf` is owned, sized, and outlives the call.

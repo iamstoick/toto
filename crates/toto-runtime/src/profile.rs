@@ -107,6 +107,7 @@ pub struct SampleRing {
 }
 
 impl SampleRing {
+    /// Sample ring holding at most `cap` samples.
     pub fn new(cap: usize) -> Self {
         Self {
             buf: std::collections::VecDeque::new(),
@@ -115,6 +116,7 @@ impl SampleRing {
         }
     }
 
+    /// Push a sample, evicting the oldest (and counting it) when full.
     pub fn push(&mut self, s: Sample) {
         if self.buf.len() >= self.cap {
             self.buf.pop_front();
@@ -123,10 +125,12 @@ impl SampleRing {
         self.buf.push_back(s);
     }
 
+    /// Take all buffered samples, leaving the ring empty.
     pub fn drain(&mut self) -> Vec<Sample> {
         std::mem::take(&mut self.buf).into_iter().collect()
     }
 
+    /// Whether the ring holds no samples.
     pub fn is_empty(&self) -> bool {
         self.buf.is_empty()
     }
@@ -157,6 +161,7 @@ pub struct ProfileConfig {
 }
 
 impl ProfileConfig {
+    /// Read profiler configuration from the environment.
     pub fn from_env() -> Self {
         let enabled = std::env::var("TOTO_PROFILE")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -234,6 +239,7 @@ pub struct Profiler {
 }
 
 impl Profiler {
+    /// Profiler for `workers` workers, each with a `ring_cap` sample ring.
     pub fn new(workers: usize, ring_cap: usize) -> Self {
         let config = ProfileConfig::from_env();
         let mut rings = Vec::with_capacity(workers);
@@ -251,18 +257,22 @@ impl Profiler {
         }
     }
 
+    /// Whether sampling is enabled (`TOTO_PROFILE=1`).
     pub fn enabled(&self) -> bool {
         self.config.enabled
     }
 
+    /// Microseconds since profiler start (saturating).
     pub fn micros_since_start(&self) -> u64 {
         self.start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64
     }
 
+    /// Flag a profile dump (set by the SIGUSR1 handler).
     pub fn request_dump(&self) {
         self.dump_requested.store(true, Ordering::Release);
     }
 
+    /// Take (and clear) a pending dump request, if any.
     pub fn take_dump_request(&self) -> bool {
         self.dump_requested.swap(false, Ordering::AcqRel)
     }

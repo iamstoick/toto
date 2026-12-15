@@ -140,9 +140,13 @@ Phase 2 checker wants different recovery behavior.
   demand trailing-dot floats.
 - Range `0..10` is `..` (exclusive end); there is no `..=` in v1 core.
 - Strings are double-quoted UTF-8, single-line, with escapes
-  `\n \t \r \\ \"`. Unknown escapes and unterminated strings are lexer
-  errors with spans. There are no multiline or raw strings in v1 core, and
-  no `char` type or single-quoted literals (`'x'` suggests `"x"`).
+  `\n \t \r \\ \" \u{HEX}` (`\u{1F600}` form: 1+ hex digits in braces,
+  Unicode scalar only). Unknown escapes and unterminated strings are
+  lexer errors with spans. There are no multiline or raw strings in
+  v1 core, and no `char` type or single-quoted literals (`'x'`
+  suggests `"x"`). `\u` escapes exist only in core string literals,
+  not in the `toml`/`json`/`yaml` config parsers (documented subset
+  limitation).
 
 ## 3. Syntax (core subset)
 

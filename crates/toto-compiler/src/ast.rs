@@ -10,6 +10,7 @@ pub struct Sp<T> {
 }
 
 impl<T> Sp<T> {
+    /// Attach a source span to an AST node.
     pub fn new(node: T, span: Span) -> Self {
         Self { node, span }
     }

@@ -74,8 +74,11 @@ jobs:
       # Wave 3 Stage 1: client dev libraries for the FFI link
       # (system libs, same as the libssl/libcrypto model; the local
       # equivalent is `TOTO_DB_LIB_DIR` over extracted .debs).
+      # X11/XTEST (Linux-only input adapter surface) needs
+      # libxtst-dev; the build script symlinks the versioned
+      # runtime libraries it finds (`TOTO_X11_LIB_DIR` overrides).
       - name: install identity client libraries
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libpq-dev libsqlite3-dev default-libmysqlclient-dev ldap-utils libldap2-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libpq-dev libsqlite3-dev default-libmysqlclient-dev ldap-utils libldap2-dev libxtst-dev
       - name: provision identity fixtures (LDAP seed + Keycloak realm + Vault dev server)
         run: ./scripts/ci-provision-identity.sh
         env:

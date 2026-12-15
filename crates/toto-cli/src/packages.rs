@@ -88,6 +88,8 @@ pub struct Cache {
 }
 
 impl Cache {
+    /// Package cache location: `TOTO_PKG_CACHE` when set, else
+    /// `XDG_CACHE_HOME`/`~/.cache` under `toto/pkgs`.
     pub fn from_env() -> Self {
         if let Ok(dir) = std::env::var("TOTO_PKG_CACHE")
             && !dir.is_empty()
@@ -107,6 +109,7 @@ impl Cache {
         }
     }
 
+    /// The cache directory path.
     pub fn dir(&self) -> &Path {
         &self.dir
     }

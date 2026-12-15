@@ -31,10 +31,12 @@ pub struct CovHits {
 }
 
 impl CovHits {
+    /// Record one execution of the statement at `span`.
     pub fn hit_stmt(&mut self, span: Span) {
         *self.stmts.entry((span.start, span.end)).or_default() += 1;
     }
 
+    /// Record one execution of branch `arm` at `span`.
     pub fn hit_branch(&mut self, span: Span, arm: u8) {
         *self
             .branches
@@ -42,6 +44,7 @@ impl CovHits {
             .or_default() += 1;
     }
 
+    /// Record one entry into function `name`.
     pub fn hit_fn(&mut self, name: &str) {
         self.fns.insert(name.to_string());
     }
@@ -307,6 +310,7 @@ pub struct CoverageSummary {
 }
 
 impl CoverageSummary {
+    /// Lines hit as a whole percent (100 when no lines exist).
     pub fn line_pct(&self) -> u64 {
         // Empty suites are vacuously 100%: the division fails and
         // falls through to the default. (Overflow would also land
@@ -317,6 +321,7 @@ impl CoverageSummary {
             .unwrap_or(100)
     }
 
+    /// Branches hit as a whole percent (100 when none exist).
     pub fn branch_pct(&self) -> u64 {
         self.branches_hit
             .checked_mul(100)
